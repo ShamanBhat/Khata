@@ -1,4 +1,4 @@
-~"""Khata - double-entry accounting in the spirit of Tally.
+"""Khata - double-entry accounting in the spirit of Tally.
 
 Run:  pip install nicegui
       python khata.py          (opens http://localhost:8080)
