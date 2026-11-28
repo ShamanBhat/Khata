@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.nicegui/
+*.db
+*.db-journal
+.vscode/
+.idea/

@@ -2,7 +2,7 @@ import datetime as dt
 
 from nicegui import ui
 
-from ... import payroll as pr
+from ... import salary
 from ...accounting import money
 from ...db import q, run
 from ..components import header
@@ -19,7 +19,7 @@ def pay_dialog(rid, net):
 
         def go():
             try:
-                pr.pay_run(rid, banks[src.value])
+                salary.pay_run(rid, banks[src.value])
             except ValueError as e:
                 return ui.notify(str(e), type="negative")
             dlg.close()
@@ -60,7 +60,7 @@ def payroll():
             ui.label("No employees yet. Add one above to calculate salaries.").classes("k-muted")
         tot = 0
         for e in emps:
-            c = pr.compute(e)
+            c = salary.compute(e)
             tot += c["net"]
             with ui.row().classes("k-row w-full items-center no-wrap gap-4"):
                 ui.label(e[1][:1].upper()).classes("k-icon font-bold").style("background:#e8e1ff;color:#5136d6")
@@ -76,7 +76,7 @@ def payroll():
 
                 def post():
                     try:
-                        pr.post_run(month.value)
+                        salary.post_run(month.value)
                     except ValueError as e:
                         return ui.notify(str(e), type="negative")
                     ui.notify(f"Payroll for {month.value} posted", type="positive")

@@ -1,7 +1,9 @@
+import os
 import sqlite3
 from pathlib import Path
 
-conn = sqlite3.connect(Path(__file__).resolve().parent.parent / "khata.db", check_same_thread=False)
+DB_PATH = os.environ.get("KHATA_DB") or str(Path(__file__).resolve().parent.parent / "khata.db")
+conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 
 # group -> nature (A asset, L liability, I income, E expense)
 GROUPS = {
