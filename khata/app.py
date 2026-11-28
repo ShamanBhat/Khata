@@ -1,7 +1,7 @@
 from nicegui import ui
 
-from khata import db
-from khata.ui.shell import build
+from . import db
+from .ui.shell import build
 
 
 @ui.page("/")
@@ -9,6 +9,6 @@ def index():
     build()
 
 
-if __name__ in {"__main__", "__mp_main__"}:
+def main():
     db.init()
     ui.run(title="Khata", reload=False)

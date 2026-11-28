@@ -5,6 +5,7 @@ from nicegui import ui
 
 from ...accounting import money
 from ...db import q, run
+from ...inventory import position
 from ..components import header, table
 from ..router import navigate, page
 
@@ -42,6 +43,8 @@ def stock():
                 def move():
                     if not it.value or not qty.value:
                         return ui.notify("Choose an item and quantity", type="negative")
+                    if direction.value == "Out" and qty.value > position(items[it.value])[0]:
+                        return ui.notify(f"Only {position(items[it.value])[0]:g} of {it.value} in stock", type="negative")
                     run("INSERT INTO stock_moves(item_id,date,qty,rate) VALUES(?,?,?,?)", items[it.value],
                         dt.date.today().isoformat(), qty.value if direction.value == "In" else -qty.value, rate.value or 0)
                     navigate("Stock")
