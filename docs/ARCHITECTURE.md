@@ -103,7 +103,8 @@ The opening difference is the sum of all ledger balances, which is zero when ope
 - **Shell** (`ui/shell.py`): builds the sidebar from `REGISTRY`, creates the main column and opens Overview.
 - **State**: the sidebar buttons and main column are stored in `app.storage.client`, so each browser tab has its own.
 - **Components** (`ui/components.py`): `header`, `stat`, `table`, `voucher_list` and `delete_voucher`.
-- **Theme** (`ui/theme.py`): font, colors and CSS, including one chip color per voucher type.
+- **Theme** (`ui/theme.py`): `palette(bg, accent)` derives every color from a background and an accent (split-complement and triad hues, a contrast-checked accent, light or dark mode from background luminance). The result is written as CSS variables on `body`, so a theme change applies live. The choice is saved in `app.storage.general`.
+- **Appearance** (`ui/appearance.py`): dialog with preset themes and custom background and accent pickers, opened from the sidebar.
 
 ## Configuration
 

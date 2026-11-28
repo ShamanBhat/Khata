@@ -63,7 +63,7 @@ def payroll():
             c = salary.compute(e)
             tot += c["net"]
             with ui.row().classes("k-row w-full items-center no-wrap gap-4"):
-                ui.label(e[1][:1].upper()).classes("k-icon font-bold").style("background:#e8e1ff;color:#5136d6")
+                ui.label(e[1][:1].upper()).classes("k-icon k-tone-acc font-bold")
                 ui.label(e[1]).classes("grow font-semibold")
                 for label, key in (("Gross", "gross"), ("PF", "pf"), ("TDS", "tds")):
                     ui.label(f"{label} {money(c[key])}").classes("k-muted num w-36 text-right")
