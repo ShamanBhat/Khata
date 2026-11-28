@@ -2,6 +2,7 @@ from nicegui import ui
 
 from ...accounting import balances, money, profit_loss
 from ...db import GROUPS
+from ...inventory import valuation
 from ..components import header, table
 from ..router import page
 
@@ -23,11 +24,20 @@ def reports():
             with ui.tab_panel(t2):
                 rows = [{"Particulars": n, "Expenses": money(v), "Income": ""} for n, v in expense]
                 rows += [{"Particulars": n, "Expenses": "", "Income": money(v)} for n, v in income]
-                rows.append({"Particulars": "Net profit" if profit >= 0 else "Net loss", "Expenses": "", "Income": money(profit)})
+                rows.append({"Particulars": "Net profit" if profit >= 0 else "Net loss",
+                             "Expenses": money(profit) if profit >= 0 else "", "Income": money(-profit) if profit < 0 else ""})
                 table(["Particulars", "Expenses", "Income"], rows)
             with ui.tab_panel(t3):
                 assets = [(x[1], x[3]) for x in b if GROUPS[x[2]] == "A"]
                 liab = [(x[1], -x[3]) for x in b if GROUPS[x[2]] == "L"] + [("Profit & loss", profit)]
+                opening, closing = valuation()
+                if closing:
+                    assets.append(("Closing stock", closing))
+                if opening:
+                    liab.append(("Opening stock", opening))
+                diff = round(sum(x[3] for x in b), 2)
+                if diff:
+                    liab.append(("Difference in opening balances", diff))
                 rows = [{"Liabilities": n, "Amount": money(v), "Assets": "", "Value": ""} for n, v in liab]
                 rows += [{"Liabilities": "", "Amount": "", "Assets": n, "Value": money(v)} for n, v in assets]
                 rows.append({"Liabilities": "Total", "Amount": money(sum(v for _, v in liab)),

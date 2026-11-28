@@ -11,9 +11,9 @@ def build():
         with ui.row().classes("items-center gap-3 pb-6"):
             ui.icon("auto_stories").classes("text-3xl text-teal-300")
             ui.label("Khata").classes("text-2xl font-extrabold")
-        state["nav"] = {}
+        nav = state()["nav"] = {}
         for name, (icon, _) in REGISTRY.items():
-            state["nav"][name] = ui.button(name, icon=icon, on_click=lambda n=name: navigate(n)) \
+            nav[name] = ui.button(name, icon=icon, on_click=lambda n=name: navigate(n)) \
                 .props("flat no-caps align=left").classes("k-nav w-full mb-1")
-    state["main"] = ui.column().classes("w-full max-w-6xl mx-auto p-8 gap-6")
+    state()["main"] = ui.column().classes("w-full max-w-6xl mx-auto p-8 gap-6")
     navigate("Overview")

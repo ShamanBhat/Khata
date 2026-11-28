@@ -88,8 +88,11 @@ def vouchers():
                             nm = next(k for k, v in stock_ids.items() if v == iid)
                             return ui.notify(f"Only {have:g} of {nm} in stock", type="negative")
             lm = ledger_map()
-            _, num = post_voucher(date.value, vtype.value, narration.value,
-                                  [(lm[l["ledger"]], l["amount"] if l["side"] == "Dr" else -l["amount"]) for l in used], stock)
+            try:
+                _, num = post_voucher(date.value, vtype.value, narration.value,
+                                      [(lm[l["ledger"]], l["amount"] if l["side"] == "Dr" else -l["amount"]) for l in used], stock)
+            except ValueError as e:
+                return ui.notify(str(e), type="negative")
             ui.notify(f"{vtype.value} #{num} saved", type="positive")
             navigate("Day book")
 

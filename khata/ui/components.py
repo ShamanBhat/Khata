@@ -31,11 +31,14 @@ def table(columns, rows):
 
 
 def delete_voucher(vid):
-    conn.execute("DELETE FROM entries WHERE voucher_id=?", (vid,))
-    conn.execute("DELETE FROM stock_moves WHERE voucher_id=?", (vid,))
-    conn.execute("DELETE FROM payroll_runs WHERE voucher_id=?", (vid,))
-    conn.execute("UPDATE payroll_runs SET paid_voucher_id=NULL WHERE paid_voucher_id=?", (vid,))
-    conn.execute("DELETE FROM vouchers WHERE id=?", (vid,))
+    # A payroll posting voucher takes its payment voucher with it, so Salary Payable stays consistent.
+    vids = [vid] + [r[0] for r in q("SELECT paid_voucher_id FROM payroll_runs WHERE voucher_id=? AND paid_voucher_id IS NOT NULL", vid)]
+    for v in vids:
+        conn.execute("DELETE FROM entries WHERE voucher_id=?", (v,))
+        conn.execute("DELETE FROM stock_moves WHERE voucher_id=?", (v,))
+        conn.execute("DELETE FROM payroll_runs WHERE voucher_id=?", (v,))
+        conn.execute("UPDATE payroll_runs SET paid_voucher_id=NULL WHERE paid_voucher_id=?", (v,))
+        conn.execute("DELETE FROM vouchers WHERE id=?", (v,))
     conn.commit()
     ui.notify("Voucher deleted")
     navigate("Day book")

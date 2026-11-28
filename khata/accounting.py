@@ -1,4 +1,9 @@
+import datetime as dt
+
 from .db import GROUPS, conn, q
+from .inventory import valuation
+
+CASH_BANK = ("Cash-in-Hand", "Bank Accounts")
 
 
 def money(x):
@@ -26,6 +31,11 @@ def group_total(b, *groups):
 def profit_loss(b):
     income = [(x[1], -x[3]) for x in b if GROUPS[x[2]] == "I"]
     expense = [(x[1], x[3]) for x in b if GROUPS[x[2]] == "E"]
+    opening, closing = valuation()
+    if opening:
+        expense.append(("Opening stock", opening))
+    if closing:
+        income.append(("Closing stock", closing))
     return income, expense, sum(v for _, v in income) - sum(v for _, v in expense)
 
 
@@ -39,12 +49,26 @@ def post_voucher(date, vtype, narration, lines, stock=()):
     """lines: [(ledger_id, signed_amount)] with debit positive; stock: [(item_id, signed_qty, rate)]."""
     if round(sum(a for _, a in lines), 2) != 0:
         raise ValueError("Debits and credits do not match")
-    num = q("SELECT COUNT(*)+1 FROM vouchers WHERE type=?", vtype)[0][0]
-    vid = conn.execute("INSERT INTO vouchers(date,type,number,narration) VALUES(?,?,?,?)",
-                       (date, vtype, num, narration)).lastrowid
-    for lid, amt in lines:
-        conn.execute("INSERT INTO entries(voucher_id,ledger_id,amount) VALUES(?,?,?)", (vid, lid, amt))
-    for item, qty, rate in stock:
-        conn.execute("INSERT INTO stock_moves(item_id,date,qty,rate,voucher_id) VALUES(?,?,?,?,?)", (item, date, qty, rate, vid))
-    conn.commit()
+    try:
+        dt.date.fromisoformat(date)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid date")
+    grps = [r[0] for r in q(f"SELECT grp FROM ledgers WHERE id IN ({','.join('?' * len(lines))})", *[l for l, _ in lines])]
+    cash_bank = [g in CASH_BANK for g in grps]
+    if vtype == "Contra" and not all(cash_bank):
+        raise ValueError("Contra vouchers can only use cash and bank ledgers")
+    if vtype in ("Payment", "Receipt") and not any(cash_bank):
+        raise ValueError(f"{vtype} vouchers need a cash or bank ledger")
+    try:
+        num = q("SELECT COALESCE(MAX(number),0)+1 FROM vouchers WHERE type=?", vtype)[0][0]
+        vid = conn.execute("INSERT INTO vouchers(date,type,number,narration) VALUES(?,?,?,?)",
+                           (date, vtype, num, narration)).lastrowid
+        for lid, amt in lines:
+            conn.execute("INSERT INTO entries(voucher_id,ledger_id,amount) VALUES(?,?,?)", (vid, lid, amt))
+        for item, qty, rate in stock:
+            conn.execute("INSERT INTO stock_moves(item_id,date,qty,rate,voucher_id) VALUES(?,?,?,?,?)", (item, date, qty, rate, vid))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return vid, num

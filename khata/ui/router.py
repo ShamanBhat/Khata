@@ -1,5 +1,11 @@
+from nicegui import app
+
 REGISTRY = {}
-state = {"main": None, "nav": {}}
+
+
+def state():
+    """Per-browser-tab UI state, so concurrent clients don't share widgets."""
+    return app.storage.client
 
 
 def page(name, icon):
@@ -10,8 +16,9 @@ def page(name, icon):
 
 
 def navigate(name):
-    state["main"].clear()
-    with state["main"]:
+    s = state()
+    s["main"].clear()
+    with s["main"]:
         REGISTRY[name][1]()
-    for n, btn in state["nav"].items():
+    for n, btn in s["nav"].items():
         btn.classes(add="k-active") if n == name else btn.classes(remove="k-active")
