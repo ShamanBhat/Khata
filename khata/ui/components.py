@@ -32,6 +32,9 @@ def table(columns, rows):
 
 def delete_voucher(vid):
     conn.execute("DELETE FROM entries WHERE voucher_id=?", (vid,))
+    conn.execute("DELETE FROM stock_moves WHERE voucher_id=?", (vid,))
+    conn.execute("DELETE FROM payroll_runs WHERE voucher_id=?", (vid,))
+    conn.execute("UPDATE payroll_runs SET paid_voucher_id=NULL WHERE paid_voucher_id=?", (vid,))
     conn.execute("DELETE FROM vouchers WHERE id=?", (vid,))
     conn.commit()
     ui.notify("Voucher deleted")

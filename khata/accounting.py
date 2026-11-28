@@ -1,4 +1,4 @@
-from .db import GROUPS, q
+from .db import GROUPS, conn, q
 
 
 def money(x):
@@ -27,3 +27,24 @@ def profit_loss(b):
     income = [(x[1], -x[3]) for x in b if GROUPS[x[2]] == "I"]
     expense = [(x[1], x[3]) for x in b if GROUPS[x[2]] == "E"]
     return income, expense, sum(v for _, v in income) - sum(v for _, v in expense)
+
+
+def ensure_ledger(name, grp):
+    conn.execute("INSERT OR IGNORE INTO ledgers(name,grp) VALUES(?,?)", (name, grp))
+    conn.commit()
+    return q("SELECT id FROM ledgers WHERE name=?", name)[0][0]
+
+
+def post_voucher(date, vtype, narration, lines, stock=()):
+    """lines: [(ledger_id, signed_amount)] with debit positive; stock: [(item_id, signed_qty, rate)]."""
+    if round(sum(a for _, a in lines), 2) != 0:
+        raise ValueError("Debits and credits do not match")
+    num = q("SELECT COUNT(*)+1 FROM vouchers WHERE type=?", vtype)[0][0]
+    vid = conn.execute("INSERT INTO vouchers(date,type,number,narration) VALUES(?,?,?,?)",
+                       (date, vtype, num, narration)).lastrowid
+    for lid, amt in lines:
+        conn.execute("INSERT INTO entries(voucher_id,ledger_id,amount) VALUES(?,?,?)", (vid, lid, amt))
+    for item, qty, rate in stock:
+        conn.execute("INSERT INTO stock_moves(item_id,date,qty,rate,voucher_id) VALUES(?,?,?,?,?)", (item, date, qty, rate, vid))
+    conn.commit()
+    return vid, num

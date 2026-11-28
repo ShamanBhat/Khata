@@ -1,1 +1,1 @@
-from . import overview, vouchers, daybook, ledgers, stock, reports  # noqa: F401
+from . import overview, vouchers, daybook, ledgers, stock, payroll, reports  # noqa: F401
