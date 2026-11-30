@@ -6,11 +6,14 @@ Built with Python, NiceGUI and SQLite.
 
 ## What you can do
 
-- **Record transactions** as payments, receipts, contras, journals, sales and purchases. Every entry must balance.
-- **Manage ledgers** for cash, bank, customers, suppliers, income and expenses, and see each ledger's statement.
-- **Track stock** with quantities, average rates and value, linked to sales and purchases.
+- **Record transactions** as payments, receipts, contras, journals, sales and purchases. Every entry must balance. Edit vouchers later, number them in your own series, and lock closed periods.
+- **Manage ledgers** for cash, bank, customers, suppliers, income and expenses, and see each ledger's statement. Ledgers can be in foreign currencies.
+- **Track bills and outstandings** bill by bill for customers and suppliers, with ageing by due date.
+- **Bank** with reconciliation against your statement and post-dated cheques.
+- **Track stock** with quantities, average rates and value, linked to sales and purchases, with cost of goods sold and margin.
+- **Analyse by cost centre** and compare actuals with budgets.
 - **Run payroll** by calculating monthly salaries with PF and TDS, posting them to the books and recording payment.
-- **See reports**: trial balance, profit and loss, and balance sheet, plus a dashboard of cash, receivables, payables and profit.
+- **See reports**: trial balance, trading and profit and loss, and balance sheet for any period, plus a dashboard of cash, receivables, payables and profit.
 
 ## Learn more
 
