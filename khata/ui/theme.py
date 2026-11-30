@@ -147,7 +147,7 @@ def _static_css():
     chips = "".join(f".k-{t}{{background:var(--k-{t}-bg);color:var(--k-{t}-fg)}}" for t in VOUCHER_HUES)
     stagger = "".join(f".k-page>:nth-child({i}){{animation-delay:{i * 0.06:.2f}s}}" for i in range(1, 9))
     stagger += "".join(f".k-row:nth-child({i}){{animation-delay:{i * 0.03:.2f}s}}" for i in range(1, 13))
-    stagger += "".join(f".k-side .k-nav:nth-of-type({i}){{animation-delay:{i * 0.05:.2f}s}}" for i in range(1, 9))
+    stagger += "".join(f".k-side .k-nav:nth-of-type({i}){{animation-delay:{i * 0.05:.2f}s}}" for i in range(1, 14))
     return CSS + chips + stagger
 
 
@@ -206,7 +206,9 @@ body .q-card.k-hero:hover{transform:translateY(-3px)}
 .k-tone-neg{background:var(--k-neg-bg);color:var(--k-neg-fg)}
 .k-tone-acc{background:var(--k-acc-bg);color:var(--k-acc-fg)}
 .k-chip{border-radius:999px;padding:3px 13px;font-size:12px;font-weight:700;animation:k-pop .4s var(--k-ease) backwards}
+.k-chip.k-still{animation:none}
 .k-pill{background:var(--k-surface);border:1px solid var(--k-border);color:var(--k-muted)}
+.k-sub{margin-left:46px;padding:4px 0 6px 16px;border-left:2px solid var(--k-border);width:calc(100% - 46px)}
 
 /* rows */
 .k-row{border-radius:16px;padding:10px 14px;animation:k-rise .45s var(--k-ease) backwards;
@@ -222,6 +224,15 @@ body .q-card.k-hero:hover{transform:translateY(-3px)}
 .k-table tbody td{transition:background-color .2s var(--k-ease)}
 .k-table tbody tr:hover td{background:var(--k-accent-soft)}
 .k-table tbody tr:last-child td{font-weight:700}
+
+/* financial statements */
+.k-stmt{padding:7px 14px;border-radius:12px;transition:background-color .2s var(--k-ease)}
+.k-stmt:hover{background:var(--k-accent-soft)}
+.k-stmt-head{color:var(--k-muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding-top:16px}
+.k-stmt-head:hover{background:transparent}
+.k-stmt-item{padding-left:30px}
+.k-stmt-sub{font-weight:700;border-top:1px solid var(--k-border);border-radius:0 0 12px 12px}
+.k-stmt-total{font-weight:800;font-size:1.1rem;background:var(--k-surface2);margin-top:10px}
 
 /* buttons */
 .q-btn{transition:transform .2s var(--k-ease),box-shadow .25s var(--k-ease),background-color .25s var(--k-ease),filter .2s}

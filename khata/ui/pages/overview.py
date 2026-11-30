@@ -21,8 +21,7 @@ def overview():
             stat("To receive", group_total(b, "Sundry Debtors"), "south_west", "pos")
             stat("To pay", -group_total(b, "Sundry Creditors"), "north_east", "neg")
             stat("Profit so far", profit_loss(b)[2], "trending_up", "acc")
-    months = q("""SELECT substr(v.date,1,7),SUM(e.amount) FROM entries e
-                  JOIN vouchers v ON v.id=e.voucher_id JOIN ledgers l ON l.id=e.ledger_id
+    months = q("""SELECT substr(p.date,1,7),SUM(p.amount) FROM posted p JOIN ledgers l ON l.id=p.ledger_id
                   WHERE l.grp IN ('Cash-in-Hand','Bank Accounts') GROUP BY 1 ORDER BY 1""")
     with ui.card().classes("k-card w-full"):
         ui.label("Monthly cash movement").classes("text-lg font-bold")

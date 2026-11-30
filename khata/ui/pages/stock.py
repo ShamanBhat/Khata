@@ -1,18 +1,17 @@
-import datetime as dt
 import sqlite3
 
 from nicegui import ui
 
-from ...accounting import money
+from ...accounting import check_open, money, today
 from ...db import q, run
-from ...inventory import position
+from ...inventory import position, summary
 from ..components import header, table
 from ..router import navigate, page
 
 
 @page("Stock", "inventory_2")
 def stock():
-    header("Stock", "Items, movements and valuation")
+    header("Stock", "Items, movements, valuation and cost of goods sold")
     with ui.card().classes("k-card w-full"):
         with ui.row().classes("items-end gap-3"):
             n = ui.input("Item").props("outlined dense").classes("w-48")
@@ -45,19 +44,19 @@ def stock():
                         return ui.notify("Choose an item and quantity", type="negative")
                     if direction.value == "Out" and qty.value > position(items[it.value])[0]:
                         return ui.notify(f"Only {position(items[it.value])[0]:g} of {it.value} in stock", type="negative")
+                    try:
+                        check_open(today())
+                    except ValueError as e:
+                        return ui.notify(str(e), type="negative")
                     run("INSERT INTO stock_moves(item_id,date,qty,rate) VALUES(?,?,?,?)", items[it.value],
-                        dt.date.today().isoformat(), qty.value if direction.value == "In" else -qty.value, rate.value or 0)
+                        today(), qty.value if direction.value == "In" else -qty.value, rate.value or 0)
                     navigate("Stock")
 
                 ui.button("Record movement", icon="swap_vert", on_click=move).props("unelevated no-caps rounded")
-    rows = []
-    for iid, nm, unit, oq_, or_ in q("SELECT * FROM stock_items"):
-        ins = q("SELECT COALESCE(SUM(qty),0),COALESCE(SUM(qty*rate),0) FROM stock_moves WHERE item_id=? AND qty>0", iid)[0]
-        outs = q("SELECT COALESCE(SUM(-qty),0) FROM stock_moves WHERE item_id=? AND qty<0", iid)[0][0]
-        in_qty, in_val = ins[0] + oq_, ins[1] + oq_ * or_
-        avg = in_val / in_qty if in_qty else 0
-        left = in_qty - outs
-        rows.append({"Item": nm, "Quantity": f"{left:g} {unit}", "Avg rate": money(avg), "Value": money(left * avg)})
+    rows = [{"Item": nm, "Quantity": f"{left:g} {unit}", "Avg cost": money(avg), "Value": money(value), "Sold": f"{sold:g}",
+             "Sales": money(sales), "Cost of sales": money(cost), "Margin": money(sales - cost)}
+            for _, nm, unit, left, avg, value, sold, sales, cost in summary()]
     with ui.card().classes("k-card w-full"):
         ui.label("Stock summary").classes("text-lg font-bold")
-        table(["Item", "Quantity", "Avg rate", "Value"], rows)
+        ui.label("Cost of sales uses the weighted average cost of each item.").classes("k-muted text-sm")
+        table(["Item", "Quantity", "Avg cost", "Value", "Sold", "Sales", "Cost of sales", "Margin"], rows)

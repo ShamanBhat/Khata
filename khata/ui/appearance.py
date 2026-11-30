@@ -63,7 +63,7 @@ def build():
             ui.button("Reset", icon="restart_alt", on_click=lambda: choose(theme.DEFAULT)).props("flat no-caps")
             ui.button("Done", on_click=dlg.close).props("unelevated no-caps rounded")
     # Charts take their colors at render time, so redraw the current screen once the dialog closes.
-    dlg.on("hide", lambda: navigate(state()["current"]))
+    dlg.on("hide", lambda: navigate(state()["current"], **state()["args"]))
 
     def open_():
         t = theme.stored()

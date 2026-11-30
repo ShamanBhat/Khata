@@ -1,9 +1,26 @@
 import datetime as dt
+import re
+import sqlite3
+from dataclasses import dataclass, field, replace
 
-from .db import GROUPS, conn, q
-from .inventory import valuation
+from .db import GROUPS, VOUCHER_TYPES, conn, q, run, set_setting, setting
+from .inventory import position, valuation
 
 CASH_BANK = ("Cash-in-Hand", "Bank Accounts")
+PDC_TYPES = ("Payment", "Receipt", "Contra")
+
+
+@dataclass
+class Line:
+    """One voucher line. `amount` is in base currency, debit positive; allocations carry the same sign."""
+    ledger: int
+    amount: float
+    currency: str | None = None
+    fc: float | None = None
+    rate: float | None = None
+    instrument: str | None = None
+    costs: list = field(default_factory=list)  # [(cost_centre_id, amount)]
+    bills: list = field(default_factory=list)  # [("new" | "agst", ref, due_date, amount)]
 
 
 def money(x):
@@ -14,29 +31,68 @@ def drcr(x):
     return f"{abs(x):,.2f} {'Dr' if x >= 0 else 'Cr'}"
 
 
+def today():
+    return dt.date.today().isoformat()
+
+
+def iso(date, message="Enter a valid date"):
+    try:
+        return dt.date.fromisoformat(date).isoformat()
+    except (TypeError, ValueError):
+        raise ValueError(message) from None
+
+
 def ledger_map():
     return {r[1]: r[0] for r in q("SELECT id,name FROM ledgers ORDER BY name")}
 
 
-def balances():
-    """[(id, name, group, closing)] with debit positive and credit negative."""
-    return q("""SELECT l.id,l.name,l.grp,l.opening+COALESCE(SUM(e.amount),0)
-                FROM ledgers l LEFT JOIN entries e ON e.ledger_id=l.id GROUP BY l.id ORDER BY l.name""")
+def balances(upto=None, since=None):
+    """[(id, name, group, amount)] with debit positive and credit negative.
+
+    Opening balance plus posted entries up to `upto`; with `since`, only the movement from `since` to `upto`.
+    """
+    return q("""SELECT l.id,l.name,l.grp,(CASE WHEN ?1 IS NULL THEN l.opening ELSE 0 END)+COALESCE(SUM(p.amount),0)
+                FROM ledgers l LEFT JOIN posted p ON p.ledger_id=l.id AND (?1 IS NULL OR p.date>=?1) AND (?2 IS NULL OR p.date<=?2)
+                GROUP BY l.id ORDER BY l.name""", since, upto)
 
 
 def group_total(b, *groups):
     return sum(x[3] for x in b if x[2] in groups)
 
 
-def profit_loss(b):
+def profit_loss(b, upto=None):
     income = [(x[1], -x[3]) for x in b if GROUPS[x[2]] == "I"]
     expense = [(x[1], x[3]) for x in b if GROUPS[x[2]] == "E"]
-    opening, closing = valuation()
+    opening, closing = valuation(upto)
     if opening:
         expense.append(("Opening stock", opening))
     if closing:
         income.append(("Closing stock", closing))
     return income, expense, sum(v for _, v in income) - sum(v for _, v in expense)
+
+
+def trading(since=None, upto=None):
+    """Trading and profit & loss account for a period, with cost of goods sold taken from stock values."""
+    b = balances(upto, since)
+    if since:
+        opening = valuation((dt.date.fromisoformat(since) - dt.timedelta(days=1)).isoformat())[1]
+    else:
+        opening = valuation()[0]
+    closing = valuation(upto)[1]
+
+    def pick(grp, sign):
+        return [(x[1], round(sign * x[3], 2)) for x in b if x[2] == grp and round(x[3], 2)]
+
+    s = {"sales": pick("Sales Accounts", -1), "direct_incomes": pick("Direct Incomes", -1),
+         "purchases": pick("Purchase Accounts", 1), "direct_expenses": pick("Direct Expenses", 1),
+         "indirect_incomes": pick("Indirect Incomes", -1), "indirect_expenses": pick("Indirect Expenses", 1),
+         "opening_stock": opening, "closing_stock": closing}
+    tot = {k: sum(v for _, v in s[k]) for k in ("sales", "direct_incomes", "purchases", "direct_expenses",
+                                                  "indirect_incomes", "indirect_expenses")}
+    s["cogs"] = round(opening + tot["purchases"] - closing, 2)
+    s["gross"] = round(tot["sales"] + tot["direct_incomes"] - s["cogs"] - tot["direct_expenses"], 2)
+    s["net"] = round(s["gross"] + tot["indirect_incomes"] - tot["indirect_expenses"], 2)
+    return s
 
 
 def ensure_ledger(name, grp):
@@ -45,26 +101,231 @@ def ensure_ledger(name, grp):
     return q("SELECT id FROM ledgers WHERE name=?", name)[0][0]
 
 
-def post_voucher(date, vtype, narration, lines, stock=()):
-    """lines: [(ledger_id, signed_amount)] with debit positive; stock: [(item_id, signed_qty, rate)]."""
-    if round(sum(a for _, a in lines), 2) != 0:
-        raise ValueError("Debits and credits do not match")
+def create_ledger(name, grp, opening=0, currency=None, billwise=False, credit_days=0):
+    """`opening` is signed (debit positive) and in the ledger's own currency."""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Enter a ledger name")
+    if grp not in GROUPS:
+        raise ValueError("Choose a group")
+    if currency == base_currency():
+        currency = None
+    opening_fc = 0
+    if currency:
+        rate = q("SELECT rate FROM currencies WHERE code=?", currency)
+        if not rate:
+            raise ValueError("Add that currency in Settings first")
+        opening_fc, opening = opening, round(opening * rate[0][0], 2)
     try:
-        dt.date.fromisoformat(date)
-    except (TypeError, ValueError):
-        raise ValueError("Enter a valid date")
-    grps = [r[0] for r in q(f"SELECT grp FROM ledgers WHERE id IN ({','.join('?' * len(lines))})", *[l for l, _ in lines])]
-    cash_bank = [g in CASH_BANK for g in grps]
+        return run("INSERT INTO ledgers(name,grp,opening,currency,opening_fc,billwise,credit_days) VALUES(?,?,?,?,?,?,?)",
+                   name, grp, opening, currency, opening_fc, int(bool(billwise)), max(int(credit_days or 0), 0)).lastrowid
+    except sqlite3.IntegrityError:
+        raise ValueError("A ledger with that name already exists") from None
+
+
+# ---------------------------------------------------------------- period lock
+
+def lock_date():
+    return setting("lock_date")
+
+
+def set_lock_date(date):
+    set_setting("lock_date", iso(date) if date else None)
+
+
+def check_open(date):
+    lock = lock_date()
+    if lock and date <= lock:
+        raise ValueError(f"Books are locked up to {lock}")
+
+
+# ---------------------------------------------------------------- number series
+
+def format_ref(prefix, number, width, suffix):
+    return f"{prefix or ''}{str(number).zfill(width or 0)}{suffix or ''}"
+
+
+def series_for(vtype):
+    """[(id, name, prefix, suffix, width, first_no, next_no)] for a voucher type, default first."""
+    return [(*r[:6], max(r[6], r[5] or 1)) for r in q(
+        """SELECT s.id,s.name,s.prefix,s.suffix,s.width,s.first_no,
+                  (SELECT COALESCE(MAX(number),0)+1 FROM vouchers WHERE series_id=s.id)
+           FROM series s WHERE s.vtype=? ORDER BY s.id""", vtype)]
+
+
+def add_series(vtype, name, prefix="", suffix="", width=0, first_no=1):
+    name = (name or "").strip()
+    if vtype not in VOUCHER_TYPES:
+        raise ValueError("Choose a voucher type")
+    if not name:
+        raise ValueError("Enter a series name")
+    if not 0 <= int(width or 0) <= 10:
+        raise ValueError("Digits must be between 0 and 10")
+    if int(first_no or 1) < 1:
+        raise ValueError("The first number must be 1 or more")
+    try:
+        return run("INSERT INTO series(vtype,name,prefix,suffix,width,first_no) VALUES(?,?,?,?,?,?)", vtype, name,
+                   (prefix or "").strip(), (suffix or "").strip(), int(width or 0), int(first_no or 1)).lastrowid
+    except sqlite3.IntegrityError:
+        raise ValueError("That series already exists for this voucher type") from None
+
+
+def delete_series(series_id):
+    if q("SELECT 1 FROM vouchers WHERE series_id=?", series_id):
+        raise ValueError("This series has vouchers, so it can't be deleted")
+    if q("SELECT COUNT(*) FROM series WHERE vtype=(SELECT vtype FROM series WHERE id=?)", series_id)[0][0] <= 1:
+        raise ValueError("Each voucher type needs at least one series")
+    run("DELETE FROM series WHERE id=?", series_id)
+
+
+# ---------------------------------------------------------------- currencies
+
+def base_currency():
+    return setting("base_currency", "INR")
+
+
+def set_base_currency(code):
+    code = (code or "").strip().upper()
+    if not re.fullmatch("[A-Z]{3}", code):
+        raise ValueError("Use a three-letter currency code, like INR")
+    if q("SELECT 1 FROM currencies WHERE code=?", code):
+        raise ValueError("That code is already a foreign currency")
+    set_setting("base_currency", code)
+
+
+def currencies():
+    return q("SELECT code,name,rate FROM currencies ORDER BY code")
+
+
+def save_currency(code, name, rate):
+    """Add a foreign currency or update its name and rate (base currency per unit)."""
+    code = (code or "").strip().upper()
+    if not re.fullmatch("[A-Z]{3}", code):
+        raise ValueError("Use a three-letter currency code, like USD")
+    if code == base_currency():
+        raise ValueError("That is the base currency")
+    if not rate or rate <= 0:
+        raise ValueError("Enter an exchange rate above zero")
+    run("INSERT OR REPLACE INTO currencies(code,name,rate) VALUES(?,?,?)", code, (name or "").strip(), rate)
+
+
+def fc_balance(ledger_id):
+    """(currency, balance in that currency) for a foreign currency ledger, else None."""
+    cur, opening = q("SELECT currency,opening_fc FROM ledgers WHERE id=?", ledger_id)[0]
+    if not cur:
+        return None
+    moved = q("SELECT COALESCE(SUM(fc_amount),0) FROM posted WHERE ledger_id=? AND currency=?", ledger_id, cur)[0][0]
+    return cur, round((opening or 0) + moved, 2)
+
+
+def revalue(ledger_id, rate, date):
+    """Post the exchange difference that brings a foreign ledger's base balance to its balance at `rate`."""
+    fc = fc_balance(ledger_id)
+    if not fc:
+        raise ValueError("This ledger is in the base currency")
+    if not rate or rate <= 0:
+        raise ValueError("Enter an exchange rate above zero")
+    name, base = q("""SELECT name,opening+COALESCE((SELECT SUM(amount) FROM posted WHERE ledger_id=l.id),0)
+                      FROM ledgers l WHERE id=?""", ledger_id)[0]
+    diff = round(fc[1] * rate - base, 2)
+    if not diff:
+        raise ValueError("The ledger is already at this rate")
+    fx = ensure_ledger("Exchange Gain/Loss", "Indirect Expenses")
+    return post_voucher(date, "Journal", f"Revaluation of {name} at {rate:g}", [(ledger_id, diff), (fx, -diff)])
+
+
+# ---------------------------------------------------------------- vouchers
+
+def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, series_id=None, pdc=False):
+    """Create a voucher, or replace voucher `voucher_id` in place, keeping its number within the same series.
+
+    lines: Line objects or (ledger_id, signed_amount) tuples; stock: [(item_id, signed_qty, rate)].
+    """
+    lines = [l if isinstance(l, Line) else Line(*l) for l in lines]
+    for i, l in enumerate(lines):
+        if l.currency:
+            if not l.fc or not l.rate or l.rate <= 0:
+                raise ValueError("Foreign currency lines need an amount and an exchange rate")
+            lines[i] = replace(l, amount=round(l.fc * l.rate, 2))
+    if len(lines) < 2:
+        raise ValueError("A voucher needs at least two lines")
+    if any(not round(l.amount, 2) for l in lines):
+        raise ValueError("Every line needs an amount")
+    if round(sum(l.amount for l in lines), 2) != 0:
+        raise ValueError("Debits and credits do not match")
+    date = iso(date)
+    if vtype not in VOUCHER_TYPES:
+        raise ValueError("Choose a voucher type")
+    ids = {l.ledger for l in lines}
+    info = {r[0]: r[1:] for r in q(f"SELECT id,grp,billwise,credit_days FROM ledgers WHERE id IN ({','.join('?' * len(ids))})", *ids)}
+    if len(info) < len(ids):
+        raise ValueError("Choose a ledger for every line")
+    cash_bank = [info[l.ledger][0] in CASH_BANK for l in lines]
     if vtype == "Contra" and not all(cash_bank):
         raise ValueError("Contra vouchers can only use cash and bank ledgers")
     if vtype in ("Payment", "Receipt") and not any(cash_bank):
         raise ValueError(f"{vtype} vouchers need a cash or bank ledger")
+    if pdc and vtype not in PDC_TYPES:
+        raise ValueError("Only payments, receipts and contras can be post-dated")
+    if pdc and date <= today():
+        raise ValueError("A post-dated voucher needs a future date")
+    if stock and vtype not in ("Sales", "Purchase"):
+        raise ValueError("Only sales and purchases can move stock")
+    check_open(date)
+
+    old = None
+    if voucher_id:
+        old = q("SELECT date,type,series_id,number FROM vouchers WHERE id=?", voucher_id)
+        if not old:
+            raise ValueError("That voucher no longer exists")
+        old = old[0]
+        check_open(old[0])
+        if q("SELECT 1 FROM payroll_runs WHERE voucher_id=?1 OR paid_voucher_id=?1", voucher_id):
+            raise ValueError("Payroll vouchers can't be edited. Delete the payroll run and post it again.")
+    sid = series_id or (old[2] if old and old[1] == vtype else q("SELECT MIN(id) FROM series WHERE vtype=?", vtype)[0][0])
+    srow = q("SELECT vtype,prefix,suffix,width,first_no FROM series WHERE id=?", sid)
+    if not srow or srow[0][0] != vtype:
+        raise ValueError("Choose a number series for this voucher type")
+    _, prefix, suffix, width, first_no = srow[0]
+    if old and old[2] == sid:
+        num = old[3]
+    else:
+        num = max(q("SELECT COALESCE(MAX(number),0)+1 FROM vouchers WHERE series_id=?", sid)[0][0], first_no or 1)
+    ref = format_ref(prefix, num, width, suffix)
+
+    new_refs = set()
+    for i, l in enumerate(lines):
+        lines[i] = _check_line(l, info[l.ledger], date, f"{vtype} {ref}", voucher_id)
+        for kind, bref, _, _ in lines[i].bills:
+            if kind != "new":
+                continue
+            if (l.ledger, bref) in new_refs:
+                raise ValueError(f"Bill {bref} is used twice in this voucher")
+            new_refs.add((l.ledger, bref))
+    _check_stock(stock, voucher_id)
+
     try:
-        num = q("SELECT COALESCE(MAX(number),0)+1 FROM vouchers WHERE type=?", vtype)[0][0]
-        vid = conn.execute("INSERT INTO vouchers(date,type,number,narration) VALUES(?,?,?,?)",
-                           (date, vtype, num, narration)).lastrowid
-        for lid, amt in lines:
-            conn.execute("INSERT INTO entries(voucher_id,ledger_id,amount) VALUES(?,?,?)", (vid, lid, amt))
+        cleared = {}
+        if old:
+            for lid, amt, bank_date in q("SELECT ledger_id,amount,bank_date FROM entries WHERE voucher_id=? AND bank_date>=?",
+                                         voucher_id, date):
+                cleared[(lid, round(amt, 2))] = bank_date
+            _delete_lines(voucher_id)
+            conn.execute("UPDATE vouchers SET date=?,type=?,series_id=?,number=?,ref=?,narration=?,pdc=? WHERE id=?",
+                         (date, vtype, sid, num, ref, narration, int(pdc), voucher_id))
+            vid = voucher_id
+        else:
+            vid = conn.execute("INSERT INTO vouchers(date,type,series_id,number,ref,narration,pdc) VALUES(?,?,?,?,?,?,?)",
+                               (date, vtype, sid, num, ref, narration, int(pdc))).lastrowid
+        for l in lines:
+            eid = conn.execute(
+                "INSERT INTO entries(voucher_id,ledger_id,amount,currency,fc_amount,rate,instrument,bank_date) VALUES(?,?,?,?,?,?,?,?)",
+                (vid, l.ledger, l.amount, l.currency, l.fc if l.currency else None, l.rate if l.currency else None,
+                 (l.instrument or "").strip() or None, cleared.pop((l.ledger, round(l.amount, 2)), None))).lastrowid
+            conn.executemany("INSERT INTO cost_allocs(entry_id,cost_centre_id,amount) VALUES(?,?,?)",
+                             [(eid, cc, amt) for cc, amt in l.costs])
+            conn.executemany("INSERT INTO bill_allocs(entry_id,kind,ref,due_date,amount) VALUES(?,?,?,?,?)",
+                             [(eid, *b) for b in l.bills])
         for item, qty, rate in stock:
             conn.execute("INSERT INTO stock_moves(item_id,date,qty,rate,voucher_id) VALUES(?,?,?,?,?)", (item, date, qty, rate, vid))
         conn.commit()
@@ -72,3 +333,97 @@ def post_voucher(date, vtype, narration, lines, stock=()):
         conn.rollback()
         raise
     return vid, num
+
+
+def _check_line(l, info, date, label, vid):
+    grp, billwise, credit_days = info
+    if l.costs:
+        if GROUPS[grp] not in ("I", "E"):
+            raise ValueError("Cost centres apply only to income and expense ledgers")
+        if any(a * l.amount <= 0 for _, a in l.costs):
+            raise ValueError("Cost centre amounts must be on the same side as their line")
+        if round(sum(a for _, a in l.costs) - l.amount, 2):
+            raise ValueError("Cost centre amounts must add up to the line amount")
+        ccs = {c for c, _ in l.costs}
+        if len(q(f"SELECT id FROM cost_centres WHERE id IN ({','.join('?' * len(ccs))})", *ccs)) < len(ccs):
+            raise ValueError("Choose a cost centre for every allocation")
+    bills = []
+    for kind, ref, due, amt in l.bills:
+        if not billwise:
+            raise ValueError("Turn on bill-by-bill tracking for this ledger first")
+        ref = (ref or "").strip() or (label if kind == "new" else "")
+        if kind not in ("new", "agst") or not ref:
+            raise ValueError("Each bill needs a reference")
+        if amt * l.amount <= 0:
+            raise ValueError("Bill amounts must be on the same side as their line")
+        exists = q("""SELECT 1 FROM bill_allocs a JOIN entries e ON e.id=a.entry_id
+                      WHERE e.ledger_id=? AND a.ref=? AND a.kind='new' AND e.voucher_id IS NOT ?""", l.ledger, ref, vid)
+        if kind == "new" and exists:
+            raise ValueError(f"Bill {ref} already exists for this ledger")
+        if kind == "agst" and not exists:
+            raise ValueError(f"There is no bill {ref} to settle")
+        if kind == "new":
+            due = iso(due, "Enter a valid due date") if due else \
+                (dt.date.fromisoformat(date) + dt.timedelta(days=credit_days or 0)).isoformat()
+        bills.append((kind, ref, due if kind == "new" else None, amt))
+    if round(abs(sum(b[3] for b in bills)) - abs(l.amount), 2) > 0:
+        raise ValueError("Bill amounts add up to more than the line amount")
+    return replace(l, bills=bills)
+
+
+def _check_stock(stock, vid):
+    """No item may go below zero once this voucher's moves replace its old ones."""
+    change = {}
+    for item, qty, _ in stock:
+        if not q("SELECT 1 FROM stock_items WHERE id=?", item):
+            raise ValueError("Choose a stock item")
+        change[item] = change.get(item, 0) + qty
+    for (item,) in q("SELECT DISTINCT item_id FROM stock_moves WHERE voucher_id=?", vid) if vid else []:
+        change.setdefault(item, 0)
+    for item, delta in change.items():
+        left = position(item, exclude_voucher=vid)[0] + delta
+        if left < -1e-9:
+            name, unit = q("SELECT name,unit FROM stock_items WHERE id=?", item)[0]
+            raise ValueError(f"Not enough {name} in stock: this would leave {left:g} {unit}")
+
+
+def _delete_lines(vid):
+    conn.execute("DELETE FROM cost_allocs WHERE entry_id IN (SELECT id FROM entries WHERE voucher_id=?)", (vid,))
+    conn.execute("DELETE FROM bill_allocs WHERE entry_id IN (SELECT id FROM entries WHERE voucher_id=?)", (vid,))
+    conn.execute("DELETE FROM entries WHERE voucher_id=?", (vid,))
+    conn.execute("DELETE FROM stock_moves WHERE voucher_id=?", (vid,))
+
+
+def delete_voucher(vid):
+    """Delete a voucher. A payroll posting takes its payment with it, so Salary Payable stays consistent."""
+    vids = [vid] + [r[0] for r in q("SELECT paid_voucher_id FROM payroll_runs WHERE voucher_id=? AND paid_voucher_id IS NOT NULL", vid)]
+    for v in vids:
+        for (date,) in q("SELECT date FROM vouchers WHERE id=?", v):
+            check_open(date)
+        _check_stock((), v)
+    try:
+        for v in vids:
+            _delete_lines(v)
+            conn.execute("DELETE FROM payroll_runs WHERE voucher_id=?", (v,))
+            conn.execute("UPDATE payroll_runs SET paid_voucher_id=NULL WHERE paid_voucher_id=?", (v,))
+            conn.execute("DELETE FROM vouchers WHERE id=?", (v,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def load_voucher(vid):
+    """Everything needed to edit a voucher: header fields, Line objects and stock moves."""
+    row = q("SELECT date,type,series_id,narration,pdc,ref FROM vouchers WHERE id=?", vid)
+    if not row:
+        raise ValueError("That voucher no longer exists")
+    date, vtype, sid, narration, pdc, ref = row[0]
+    lines = [Line(lid, amt, cur, fc, rate, inst,
+                  [tuple(r) for r in q("SELECT cost_centre_id,amount FROM cost_allocs WHERE entry_id=? ORDER BY id", eid)],
+                  [tuple(r) for r in q("SELECT kind,ref,due_date,amount FROM bill_allocs WHERE entry_id=? ORDER BY id", eid)])
+             for eid, lid, amt, cur, fc, rate, inst in
+             q("SELECT id,ledger_id,amount,currency,fc_amount,rate,instrument FROM entries WHERE voucher_id=? ORDER BY id", vid)]
+    stock = q("SELECT item_id,qty,rate FROM stock_moves WHERE voucher_id=? ORDER BY id", vid)
+    return {"date": date, "type": vtype, "series_id": sid, "narration": narration or "", "pdc": bool(pdc),
+            "ref": ref, "lines": lines, "stock": stock}

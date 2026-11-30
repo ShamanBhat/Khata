@@ -15,11 +15,11 @@ def page(name, icon):
     return deco
 
 
-def navigate(name):
+def navigate(name, **kwargs):
     s = state()
-    s["current"] = name
+    s["current"], s["args"] = name, kwargs
     s["main"].clear()
     with s["main"]:
-        REGISTRY[name][1]()
+        REGISTRY[name][1](**kwargs)
     for n, btn in s["nav"].items():
         btn.classes(add="k-active") if n == name else btn.classes(remove="k-active")
