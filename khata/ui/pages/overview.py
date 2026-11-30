@@ -3,8 +3,9 @@ from nicegui import ui
 from ...accounting import balances, group_total, money, profit_loss
 from ...db import q
 from ..components import header, stat, voucher_list
-from ..router import page
+from ..router import navigate, page
 from ..theme import current
+from ...inventory import expiring as expiring_batches, reorder
 
 
 @page("Overview", "space_dashboard")
@@ -47,3 +48,19 @@ def overview():
     with ui.card().classes("k-card w-full"):
         ui.label("Latest vouchers").classes("text-lg font-bold")
         voucher_list(limit=6, deletable=False)
+    low, expiring = reorder(), expiring_batches(30)
+    if low or expiring:
+        with ui.card().classes("k-card w-full gap-1"):
+            ui.label("Stock alerts").classes("text-lg font-bold")
+            for _, name, unit, have, coming, level, _, suggest in low[:5]:
+                with ui.row().classes("k-row w-full items-center no-wrap gap-4"):
+                    ui.icon("inventory").classes("k-muted")
+                    ui.label(f"{name}: {have:g} {unit} left, reorder level {level:g}").classes("grow")
+                    ui.label(f"Order {suggest:g}" if suggest else f"{coming:g} on order").classes(f"k-chip k-tone-{'neg' if suggest else 'acc'}")
+            for item, batch, _, godown, qty, days in expiring[:5]:
+                with ui.row().classes("k-row w-full items-center no-wrap gap-4"):
+                    ui.icon("event_busy").classes("k-muted")
+                    ui.label(f"{item}, batch {batch} in {godown}: {qty:g}").classes("grow")
+                    ui.label("Expired" if days < 0 else f"Expires in {days} days").classes(f"k-chip k-tone-{'neg' if days < 0 else 'acc'}")
+            ui.button("Open stock", icon="arrow_forward", on_click=lambda: navigate("Stock", tab="Reorder" if low else "Batches")) \
+                .props("flat no-caps")

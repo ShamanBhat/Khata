@@ -20,7 +20,7 @@ A new book starts with six ledgers: Cash, Bank, Sales, Purchases, Rent and Capit
 ## Screens
 
 ### Overview
-A summary of cash and bank balance, amount to receive (debtors), amount to pay (creditors) and profit so far. It also has a monthly cash chart and the latest vouchers.
+A summary of cash and bank balance, amount to receive (debtors), amount to pay (creditors) and profit so far. It also has a monthly cash chart, the latest vouchers, and stock alerts for items at their reorder level and batches expiring within 30 days.
 
 ### Vouchers
 Record a transaction, or edit one from the Day book.
@@ -40,7 +40,9 @@ The running **Debit** and **Credit** totals show any difference before you save.
 | Sales | Selling goods | Optional stock items |
 | Purchase | Buying goods | Optional stock items |
 
-For **Sales** and **Purchase**, you can link stock items with a quantity and rate. **Fill amounts from items** sets the line amounts to the total. A voucher is rejected if it would leave any item below zero.
+For **Sales** and **Purchase**, you can link stock items with a quantity, rate and discount %. When you have more than one godown, pick where the stock goes or comes from. For a batch-tracked item, a purchase asks for the batch and expiry, and a sale lets you pick a batch or take the earliest expiry first; expired batches can't be sold. On a sale, the rate and discount fill in from the customer's price list. **Fill amounts from items** sets the line amounts to the total after discounts. A voucher is rejected if it would leave any item below zero in a godown or batch.
+
+Invoices raised from an order or delivery note (on the Orders page) open here already filled in. An invoice for a delivery note carries no stock items, because the stock already went out.
 
 Example, receiving 500 for a sale in cash: Dr Cash 500, Cr Sales 500, type Receipt.
 
@@ -64,10 +66,10 @@ Turn off **Record GST** for a sale or purchase without GST. GST invoice numbers 
 **TDS / TCS** appears when a line's ledger has a TDS or TCS section. Press **Calculate TDS/TCS** to work out the deduction for the party (a debtor or creditor on the voucher), add the TDS Payable or TCS Payable line and adjust the party's amount. Amounts below the limits record no deduction now but count towards the year's total.
 
 ### Day book
-Every voucher, newest first, with post-dated ones marked. The pencil icon opens a voucher for editing; it keeps its number unless you move it to another type or series. The bin icon deletes a voucher and its stock movements. Deleting a payroll posting also deletes its salary payment. Payroll vouchers cannot be edited; delete the run and post it again.
+Every voucher, newest first, with post-dated ones marked. The pencil icon opens a voucher for editing (orders and delivery notes open on the Orders page); it keeps its number unless you move it to another type or series. Stock journals and manufacturing vouchers have no pencil: delete them and enter them again. The bin icon deletes a voucher and its stock movements. Deleting a payroll posting also deletes its salary payment. Payroll vouchers cannot be edited; delete the run and post it again.
 
 ### Ledgers
-Create a ledger by giving a name, group and opening balance (Dr or Cr). Optionally choose a foreign **Currency** (the opening balance is then in that currency), turn **Bill-by-bill** on or off, and set **Credit days** for due dates. Open **GST, TDS and address** to add a party's GSTIN, state, PAN, deductee type and address, or an income or expense ledger's HSN/SAC, GST rate and TDS/TCS section. Click any ledger to see its statement with a running balance, and **Edit details** to change them later. A foreign currency ledger also shows its balance in that currency and can be **Revalued** at a new rate, which posts the difference to Exchange Gain/Loss.
+Create a ledger by giving a name, group and opening balance (Dr or Cr). Optionally choose a foreign **Currency** (the opening balance is then in that currency), turn **Bill-by-bill** on or off, and set **Credit days** for due dates. Open **GST, TDS and address** to add a party's GSTIN, state, PAN, deductee type, address and price list, or an income or expense ledger's HSN/SAC, GST rate and TDS/TCS section. Click any ledger to see its statement with a running balance, and **Edit details** to change them later. A foreign currency ledger also shows its balance in that currency and can be **Revalued** at a new rate, which posts the difference to Exchange Gain/Loss.
 
 ### Outstanding
 Receivables and payables for bill-by-bill ledgers as at a date, aged by days past due: not due, 1-30, 31-60, 61-90 and over 90. Anything not matched to a bill, including opening balances, shows as on account. Click a party to see its open bills.
@@ -77,11 +79,21 @@ Receivables and payables for bill-by-bill ledgers as at a date, aged by days pas
 - **Post-dated cheques**: cheques waiting for their date. **Clear now** brings one into the books today, the pencil edits it and the bin cancels it.
 
 ### Stock
-- **Add item**: name, unit, opening quantity and rate, plus HSN, GST rate and GST unit. Click an item in the summary to change its HSN and GST details.
-- **Record movement**: manual In or Out entry. Out cannot exceed the stock on hand.
-- **Stock summary**: quantity, average cost and value per item, plus quantity sold, sales value, cost of sales and margin. The average is weighted across opening stock and all inward movements.
+- **Items**: add an item with its unit, opening stock (kept in the main godown), HSN, GST rate and unit, **Valuation** (weighted average, FIFO or LIFO), **Track batches and expiry**, **Reorder level** and **Minimum order**. Turn on batch tracking before the item has any stock. **Stock count adjustment** records found, damaged or counted stock in a godown without a voucher. The summary shows quantity, average cost, value, quantity sold (invoices and delivery notes), sales, cost of sales and margin; click an item to change its settings.
+- **Godowns**: add godowns, **Move stock** between them (a Stock Journal voucher), and see stock by godown.
+- **Batches**: stock per batch and godown with its expiry, marked expired or expiring within 30 days.
+- **Manufacturing**: set a **Bill of materials** (how much of each component makes a quantity of the item), then **Make** a quantity in a godown. Components are used earliest expiry first, and the made item is valued at what its components cost.
+- **Reorder**: items at or below their reorder level, with what is on order and a suggested quantity (topping up to the level, at least the minimum order). **Purchase order** starts one.
+- **Price lists**: create lists and set each item's rate and discount from a date. Give a customer a list on the Ledgers page.
 
-Movements recorded here do not create accounting entries, but they do change closing stock and therefore cost of goods sold. Use a Sales or Purchase voucher when money is involved.
+Weighted average is a running average updated with each receipt. Changing an item's valuation method revalues its whole history. Stock adjustments do not create accounting entries, but they do change closing stock and therefore cost of goods sold. Use a Sales or Purchase voucher when money is involved.
+
+### Orders
+- **Sales orders**: what customers have ordered, with rates and discounts from their price list. **Deliver** makes a delivery note for what is still pending, and **Invoice** opens a sales voucher for it.
+- **Purchase orders**: what you have ordered. **Receive** opens a purchase voucher for what is still pending.
+- **Delivery notes**: stock sent to customers before billing. **Invoice** opens a sales voucher for the delivery note; it can be billed once.
+
+Each order shows Open, Part done or Complete. You can't deliver more than is pending, remove or shrink a line below what was delivered, or delete an order with deliveries.
 
 ### Payroll
 1. **Add employee** with basic, HRA, allowances, TDS %, PAN and whether PF applies.

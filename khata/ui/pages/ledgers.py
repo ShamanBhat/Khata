@@ -4,11 +4,12 @@ from ... import gst, tds
 from ...accounting import (DEDUCTEE_TYPES, balances, base_currency, create_ledger, currencies, drcr, fc_balance, ledger_details,
                            money, revalue, today, update_ledger)
 from ...db import GROUPS, PARTY_GROUPS, q
+from ...inventory import price_lists
 from ..components import header, table
 from ..router import navigate, page
 
 STATE_OPTIONS = {code: f"{code} {name}" for code, name in gst.STATES.items()}
-PARTY_KEYS = ("gstin", "gst_type", "state", "pan", "deductee", "address", "city", "pin")
+PARTY_KEYS = ("gstin", "gst_type", "state", "pan", "deductee", "address", "city", "pin", "price_list_id")
 ITEM_KEYS = ("hsn", "gst_rate", "tax_section")
 
 
@@ -32,6 +33,8 @@ def details_form(values, grp):
                 f["address"] = ui.input("Address", value=values.get("address") or "").props("outlined dense").classes("w-96")
                 f["city"] = ui.input("City", value=values.get("city") or "").props("outlined dense").classes("w-40")
                 f["pin"] = ui.input("PIN", value=values.get("pin") or "").props("outlined dense").classes("w-28")
+                f["price_list_id"] = ui.select(dict(price_lists()), value=values.get("price_list_id"), label="Price list") \
+                    .props("outlined dense clearable").classes("w-44")
         item = ui.row().classes("items-end gap-3")
         with item:
             f["hsn"] = ui.input("HSN/SAC", value=values.get("hsn") or "").props("outlined dense").classes("w-32")

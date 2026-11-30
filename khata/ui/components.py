@@ -4,8 +4,12 @@ from nicegui import ui
 
 from .. import accounting as acc
 from ..accounting import money
-from ..db import q
+from ..db import ACCOUNTING_TYPES, ORDER_TYPES, q
 from .router import navigate
+from .theme import chip
+
+# Screen that edits each kind of voucher; stock journals and manufacturing are deleted and entered again.
+EDITORS = {**{t: "Vouchers" for t in ACCOUNTING_TYPES}, **{t: "Orders" for t in (*ORDER_TYPES, "Delivery Note")}}
 
 
 def header(title, subtitle=""):
@@ -49,18 +53,21 @@ def delete_voucher(vid):
 
 def voucher_list(limit=300, deletable=True):
     rows = q("""SELECT v.id,v.date,v.type,v.ref,v.narration,v.pdc AND v.date>date('now','localtime'),
-                (SELECT SUM(amount) FROM entries WHERE voucher_id=v.id AND amount>0)
+                COALESCE((SELECT SUM(amount) FROM entries WHERE voucher_id=v.id AND amount>0),
+                         (SELECT SUM(qty*rate*(1-discount/100.0)) FROM order_lines WHERE voucher_id=v.id),
+                         (SELECT SUM(-qty*rate*(1-COALESCE(discount,0)/100.0)) FROM stock_moves WHERE voucher_id=v.id AND qty<0))
                 FROM vouchers v ORDER BY v.date DESC, v.id DESC LIMIT ?""", limit)
     if not rows:
         ui.label("Nothing here yet. Record your first voucher to see it listed.").classes("k-muted")
     for vid, date, typ, ref, narr, pending, total in rows:
         with ui.row().classes("k-row w-full items-center no-wrap gap-4"):
             ui.label(date).classes("w-24 k-muted num")
-            ui.label(f"{typ} {ref}").classes(f"k-chip k-{typ}")
+            ui.label(f"{typ} {ref}").classes(chip(typ))
             if pending:
                 ui.label("Post-dated").classes("k-chip k-tone-acc")
             ui.label(narr or "").classes("grow")
             ui.label(money(total or 0)).classes("w-32 text-right font-semibold num")
             if deletable:
-                ui.button(icon="edit", on_click=lambda v=vid: navigate("Vouchers", vid=v)).props("flat round dense")
+                if typ in EDITORS:
+                    ui.button(icon="edit", on_click=lambda v=vid, t=typ: navigate(EDITORS[t], vid=v)).props("flat round dense")
                 ui.button(icon="delete_outline", on_click=lambda v=vid: delete_voucher(v)).props("flat round dense color=negative")

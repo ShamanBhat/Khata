@@ -14,8 +14,12 @@ GROUPS = {
     "Sales Accounts": "I", "Direct Incomes": "I", "Indirect Incomes": "I",
     "Purchase Accounts": "E", "Direct Expenses": "E", "Indirect Expenses": "E",
 }
-VOUCHER_TYPES = ["Payment", "Receipt", "Contra", "Journal", "Sales", "Purchase"]
+ACCOUNTING_TYPES = ("Payment", "Receipt", "Contra", "Journal", "Sales", "Purchase")
+STOCK_TYPES = ("Stock Journal", "Manufacturing", "Delivery Note")  # move stock, no ledger lines
+ORDER_TYPES = ("Sales Order", "Purchase Order")  # neither
+VOUCHER_TYPES = [*ACCOUNTING_TYPES, *STOCK_TYPES, *ORDER_TYPES]
 PARTY_GROUPS = ("Sundry Debtors", "Sundry Creditors")
+MAIN_GODOWN = "Main Location"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS ledgers(id INTEGER PRIMARY KEY, name TEXT UNIQUE, grp TEXT, opening REAL DEFAULT 0);
@@ -48,23 +52,37 @@ CREATE TABLE IF NOT EXISTS tds_entries(id INTEGER PRIMARY KEY, voucher_id INTEGE
     employee_id INTEGER, base REAL, taxable REAL, rate REAL, amount REAL, challan_id INTEGER);
 CREATE TABLE IF NOT EXISTS challans(id INTEGER PRIMARY KEY, kind TEXT, section TEXT, period TEXT, date TEXT, bsr TEXT, serial TEXT,
     tax REAL, interest REAL, voucher_id INTEGER);
+CREATE TABLE IF NOT EXISTS godowns(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, item_id INTEGER, name TEXT, expiry TEXT, UNIQUE(item_id, name));
+CREATE TABLE IF NOT EXISTS boms(item_id INTEGER PRIMARY KEY, output_qty REAL);
+CREATE TABLE IF NOT EXISTS bom_lines(id INTEGER PRIMARY KEY, item_id INTEGER, component_id INTEGER, qty REAL);
+CREATE TABLE IF NOT EXISTS order_lines(id INTEGER PRIMARY KEY, voucher_id INTEGER, item_id INTEGER, qty REAL, rate REAL,
+    discount REAL DEFAULT 0, due_date TEXT);
+CREATE TABLE IF NOT EXISTS price_lists(id INTEGER PRIMARY KEY, name TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS prices(id INTEGER PRIMARY KEY, list_id INTEGER, item_id INTEGER, valid_from TEXT, rate REAL,
+    discount REAL DEFAULT 0, UNIQUE(list_id, item_id, valid_from));
 CREATE INDEX IF NOT EXISTS entries_voucher ON entries(voucher_id);
 CREATE INDEX IF NOT EXISTS entries_ledger ON entries(ledger_id);
 CREATE INDEX IF NOT EXISTS cost_allocs_entry ON cost_allocs(entry_id);
 CREATE INDEX IF NOT EXISTS bill_allocs_entry ON bill_allocs(entry_id);
 CREATE INDEX IF NOT EXISTS gst_lines_voucher ON gst_lines(voucher_id);
 CREATE INDEX IF NOT EXISTS tds_entries_voucher ON tds_entries(voucher_id);
+CREATE INDEX IF NOT EXISTS stock_moves_item ON stock_moves(item_id);
+CREATE INDEX IF NOT EXISTS order_lines_voucher ON order_lines(voucher_id);
 """
 
 # Columns added after the first release; init() adds any that an older file is missing.
 COLUMNS = {
-    "stock_moves": {"voucher_id": "INTEGER"},
-    "vouchers": {"series_id": "INTEGER", "ref": "TEXT", "pdc": "INTEGER DEFAULT 0"},
+    "stock_moves": {"voucher_id": "INTEGER", "godown_id": "INTEGER", "batch_id": "INTEGER", "discount": "REAL DEFAULT 0",
+                    "order_line_id": "INTEGER"},
+    "vouchers": {"series_id": "INTEGER", "ref": "TEXT", "pdc": "INTEGER DEFAULT 0", "party_id": "INTEGER", "source_id": "INTEGER"},
     "entries": {"currency": "TEXT", "fc_amount": "REAL", "rate": "REAL", "instrument": "TEXT", "bank_date": "TEXT"},
     "ledgers": {"billwise": "INTEGER DEFAULT 0", "credit_days": "INTEGER DEFAULT 0", "currency": "TEXT", "opening_fc": "REAL DEFAULT 0",
                 "gstin": "TEXT", "state": "TEXT", "gst_type": "TEXT", "pan": "TEXT", "deductee": "TEXT", "hsn": "TEXT",
-                "gst_rate": "REAL", "tax_section": "TEXT", "address": "TEXT", "city": "TEXT", "pin": "TEXT"},
-    "stock_items": {"hsn": "TEXT", "gst_rate": "REAL", "uqc": "TEXT"},
+                "gst_rate": "REAL", "tax_section": "TEXT", "address": "TEXT", "city": "TEXT", "pin": "TEXT",
+                "price_list_id": "INTEGER"},
+    "stock_items": {"hsn": "TEXT", "gst_rate": "REAL", "uqc": "TEXT", "costing": "TEXT DEFAULT 'avg'", "batches": "INTEGER DEFAULT 0",
+                    "reorder_level": "REAL DEFAULT 0", "reorder_qty": "REAL DEFAULT 0"},
     "employees": {"pan": "TEXT"},
 }
 
@@ -111,6 +129,8 @@ def init():
     for t in VOUCHER_TYPES:
         conn.execute("INSERT OR IGNORE INTO series(vtype,name,prefix) VALUES(?,'Default','#')", (t,))
     conn.executemany("INSERT OR IGNORE INTO tax_sections VALUES(?,?,?,?,?,?,?,?,?)", TAX_SECTIONS)
+    conn.execute("INSERT OR IGNORE INTO godowns(name) VALUES(?)", (MAIN_GODOWN,))
+    conn.execute("UPDATE stock_moves SET godown_id=(SELECT MIN(id) FROM godowns) WHERE godown_id IS NULL")
     conn.execute("""UPDATE vouchers SET series_id=(SELECT MIN(id) FROM series s WHERE s.vtype=vouchers.type)
                     WHERE series_id IS NULL""")
     conn.execute("UPDATE vouchers SET ref='#'||number WHERE ref IS NULL")
@@ -131,6 +151,16 @@ def ensure_ledger(name, grp):
     conn.execute("INSERT OR IGNORE INTO ledgers(name,grp) VALUES(?,?)", (name, grp))
     conn.commit()
     return q("SELECT id FROM ledgers WHERE name=?", name)[0][0]
+
+
+def lock_date():
+    return setting("lock_date")
+
+
+def check_open(date):
+    lock = lock_date()
+    if lock and date <= lock:
+        raise ValueError(f"Books are locked up to {lock}")
 
 
 def setting(key, default=None):

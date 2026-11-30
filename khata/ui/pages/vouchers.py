@@ -1,11 +1,13 @@
 from nicegui import ui
 
-from ... import bills as billing, gst, tds
+from ... import bills as billing, gst, orders, tds
 from ...accounting import (PDC_TYPES, TAX_PAYABLE, Line, base_currency, currencies, ensure_ledger, format_ref, load_voucher,
                            lock_date, money, post_voucher, series_for, today)
 from ...costing import centres
-from ...db import GROUPS, PARTY_GROUPS, VOUCHER_TYPES, q
+from ...db import ACCOUNTING_TYPES, GROUPS, PARTY_GROUPS, q
 from ...gst import GstInfo
+from ...inventory import price_for
+from .. import stockrows
 from ..components import header
 from ..router import navigate, page
 
@@ -28,7 +30,7 @@ def fill(rows, total):
 
 
 @page("Vouchers", "edit_note")
-def vouchers(vid=None):
+def vouchers(vid=None, from_order=None, from_delivery=None):
     base = base_currency()
     co = gst.company()
     rates = {code: rate for code, _, rate in currencies()}
@@ -38,8 +40,6 @@ def vouchers(vid=None):
     ledger_names = {v[0]: k for k, v in ledgers.items()}
     cc_ids = {name: cid for cid, name in centres()}
     cc_names = {cid: name for name, cid in cc_ids.items()}
-    stock_ids = {r[1]: r[0] for r in q("SELECT id,name FROM stock_items ORDER BY name")}
-    stock_names = {v: k for k, v in stock_ids.items()}
     item_tax = {r[0]: r[1:] for r in q("SELECT name,hsn,gst_rate,uqc FROM stock_items")}
     section_kind = dict(q("SELECT code,kind FROM tax_sections"))
 
@@ -58,8 +58,9 @@ def vouchers(vid=None):
         return {"side": side, "ledger": None, "amount": None, "currency": base, "rate": 1.0, "instrument": "",
                 "costs": [], "bills": []}
 
-    def new_item():
-        return {"item": None, "qty": None, "rate": None}
+    def book(grp):
+        """The first sales or purchase ledger, for invoices raised from orders and delivery notes."""
+        return next((n for n, v in ledgers.items() if v[1] == grp), None)
 
     def from_line(l):
         def loose(allocs):
@@ -78,11 +79,28 @@ def vouchers(vid=None):
     except ValueError as e:
         ui.notify(str(e), type="negative")
         data = vid = None
+    start_type, narration_text, source = (data["type"], data["narration"], data["source"]) if data else ("Payment", "", None)
     if data:
         lines = [from_line(l) for l in data["lines"]]
-        items = [{"item": stock_names[i], "qty": abs(qty), "rate": rate} for i, qty, rate in data["stock"]] or [new_item()]
+        items = stockrows.from_moves(data["stock"]) or [stockrows.new_row()]
+    elif from_order:
+        otype, oref, party = q("SELECT type,ref,party_id FROM vouchers WHERE id=?", from_order)[0]
+        start_type = "Sales" if otype == "Sales Order" else "Purchase"
+        items = [stockrows.new_row(item=name, qty=left, rate=rate, discount=disc or None, order_line=lid)
+                 for lid, _, name, _, _, rate, disc, _, _, left in orders.order_lines(from_order) if left]
+        amount = stockrows.value(items)
+        sales = start_type == "Sales"
+        lines = [{**new_line("Dr" if sales else "Cr"), "ledger": ledger_names[party], "amount": amount},
+                 {**new_line("Cr" if sales else "Dr"), "ledger": book("Sales Accounts" if sales else "Purchase Accounts"), "amount": amount}]
+        narration_text = f"Against {otype} {oref}"
+    elif from_delivery:
+        dref, party = q("SELECT ref,party_id FROM vouchers WHERE id=?", from_delivery)[0]
+        amount, start_type, source, items = orders.delivery_value(from_delivery), "Sales", from_delivery, []
+        lines = [{**new_line(), "ledger": ledger_names[party], "amount": amount},
+                 {**new_line("Cr"), "ledger": book("Sales Accounts"), "amount": amount}]
+        narration_text = f"Delivery Note {dref}"
     else:
-        lines, items = [new_line(), new_line("Cr")], [new_item()]
+        lines, items = [new_line(), new_line("Cr")], [stockrows.new_row()]
     gi = data["gst"] if data else None
     g = {"on": bool(gi) if data else bool(co["gstin"]), "party": ledger_names[gi.party] if gi else None,
          "pos": gi.pos if gi else None, "rcm": gi.reverse_charge if gi else False,
@@ -139,7 +157,7 @@ def vouchers(vid=None):
         stocked = [it for it in items if it["item"] and it["qty"]] if vtype.value in ("Sales", "Purchase") else []
         if stocked:
             return [new_row(item_tax[it["item"]][0] or "", it["item"], item_tax[it["item"]][2] or "NOS", it["qty"],
-                            round(it["qty"] * (it["rate"] or 0), 2), item_tax[it["item"]][1]) for it in stocked]
+                            stockrows.value([it]), item_tax[it["item"]][1]) for it in stocked]
         return [new_row(ledgers[l["ledger"]][4] or "", l["ledger"], "NA" if gst.is_service(ledgers[l["ledger"]][4]) else "OTH",
                         None, base_amount(l), ledgers[l["ledger"]][5])
                 for l in lines if l["ledger"] in ledgers and GROUPS[ledgers[l["ledger"]][1]] in ("I", "E") and l["amount"]]
@@ -235,6 +253,7 @@ def vouchers(vid=None):
             g["pos"] = gst.default_pos(vtype.value, ledgers[g["party"]][0])
         gst_ui.refresh()
         tax_ui.refresh()
+        item_ui.refresh()
 
     def ledger_changed(ln, name):
         info = ledgers.get(name)
@@ -255,7 +274,7 @@ def vouchers(vid=None):
 
     with ui.card().classes("k-card w-full gap-4"):
         with ui.row().classes("items-end gap-4"):
-            vtype = ui.select(VOUCHER_TYPES, value=data["type"] if data else "Payment", label="Type",
+            vtype = ui.select(list(ACCOUNTING_TYPES), value=start_type, label="Type",
                               on_change=lambda: type_changed()).props("outlined dense").classes("w-44")
             series = ui.select({}, label="Series").props("outlined dense").classes("w-56")
             date = ui.input("Date", value=data["date"] if data else today()).props("type=date outlined dense").classes("w-48")
@@ -349,30 +368,31 @@ def vouchers(vid=None):
         with items_box:
             ui.separator()
             ui.label("Stock items").classes("font-bold")
-            if not stock_ids:
+            has_items = bool(q("SELECT 1 FROM stock_items"))
+            if not has_items:
                 ui.label("Add items on the Stock page to link them to Sales and Purchase vouchers.").classes("k-muted")
 
-            @ui.refreshable
-            def item_ui():
-                for it in items if stock_ids else []:
-                    with ui.row().classes("items-center gap-3"):
-                        ui.select(list(stock_ids), label="Item").bind_value(it, "item").props("outlined dense").classes("w-56")
-                        ui.number("Quantity", min=0).bind_value(it, "qty").props("outlined dense").classes("w-32")
-                        ui.number("Rate", min=0).bind_value(it, "rate").props("outlined dense").classes("w-32")
-                        ui.button(icon="close", on_click=lambda i=it: (items.remove(i), item_ui.refresh())).props("flat round dense")
+            def price(item_id):
+                party = deductee() if vtype.value == "Sales" else None
+                return price_for(ledgers[party][0], item_id, date.value or today()) if party else None
 
             def fill_amounts():
-                total = round(sum((i["qty"] or 0) * (i["rate"] or 0) for i in items), 2)
+                total = stockrows.value(items)
                 for ln in lines:
                     ln["amount"] = total
                 refresh()
                 ui.notify(f"Amounts set to {money(total)}")
 
-            item_ui()
-            if stock_ids:
-                with ui.row().classes("gap-2"):
-                    ui.button("Add item", icon="add", on_click=lambda: (items.append(new_item()), item_ui.refresh())).props("flat no-caps")
+            @ui.refreshable
+            def item_ui():
+                if source:
+                    dref = q("SELECT ref FROM vouchers WHERE id=?", source)[0][0]
+                    ui.label(f"The stock went out with Delivery Note {dref}; this invoice bills it.").classes("k-chip k-still k-tone-acc")
+                elif has_items:
+                    stockrows.stock_rows(items, lambda: vtype.value == "Purchase", price, vid=vid)
                     ui.button("Fill amounts from items", icon="calculate", on_click=fill_amounts).props("flat no-caps")
+
+            item_ui()
         items_box.bind_visibility_from(vtype, "value", backward=lambda v: v in ("Sales", "Purchase"))
 
         @ui.refreshable
@@ -442,7 +462,7 @@ def vouchers(vid=None):
             gst_ui()
         with ui.column().classes("w-full gap-2"):
             tax_ui()
-        narration = ui.input("Narration", value=data["narration"] if data else "").props("outlined dense").classes("w-full max-w-2xl")
+        narration = ui.input("Narration", value=narration_text).props("outlined dense").classes("w-full max-w-2xl")
 
         def to_line(ln):
             lid, grp, billwise, *_ = ledgers[ln["ledger"]]
@@ -462,9 +482,8 @@ def vouchers(vid=None):
             if len(used) < 2:
                 return ui.notify("Add at least two lines with a ledger and amount", type="negative")
             stock = []
-            if vtype.value in ("Sales", "Purchase"):
-                stock = [(stock_ids[it["item"]], -it["qty"] if vtype.value == "Sales" else it["qty"], it["rate"] or 0)
-                         for it in items if it["item"] and it["qty"]]
+            if vtype.value in ("Sales", "Purchase") and not source:
+                stock = stockrows.to_moves(items, -1 if vtype.value == "Sales" else 1)
             info = None
             if co["gstin"] and g["on"] and vtype.value in ("Sales", "Purchase"):
                 if not g["rows"]:
@@ -476,7 +495,7 @@ def vouchers(vid=None):
             try:
                 new_id, _ = post_voucher(date.value, vtype.value, narration.value, [to_line(l) for l in used], stock,
                                          voucher_id=vid, series_id=series.value, pdc=pdc.value and vtype.value in PDC_TYPES,
-                                         gst_info=info, taxes=taxes)
+                                         gst_info=info, taxes=taxes, source=source if vtype.value == "Sales" else None)
             except ValueError as e:
                 return ui.notify(str(e), type="negative")
             label = q("SELECT type||' '||ref FROM vouchers WHERE id=?", new_id)[0][0]

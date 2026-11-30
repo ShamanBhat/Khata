@@ -20,7 +20,13 @@ PRESETS = {
 DEFAULT = "Daylight"
 
 # Voucher type -> hue in degrees, chosen for meaning rather than derived from the accent.
-VOUCHER_HUES = {"Payment": 350, "Receipt": 152, "Contra": 215, "Journal": 265, "Sales": 175, "Purchase": 38}
+VOUCHER_HUES = {"Payment": 350, "Receipt": 152, "Contra": 215, "Journal": 265, "Sales": 175, "Purchase": 38,
+                "Stock Journal": 200, "Manufacturing": 290, "Delivery Note": 20, "Sales Order": 130, "Purchase Order": 55}
+
+
+def chip(vtype):
+    """CSS classes for a voucher type's coloured chip."""
+    return f"k-chip k-{vtype.replace(' ', '')}"
 
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -111,7 +117,8 @@ def palette(bg, accent):
     for key, hue in (("pos", pos_h), ("neg", neg_h), ("acc", ah)):
         p[f"{key}-bg"], p[f"{key}-fg"] = tone(hue)
     for vtype, hue in VOUCHER_HUES.items():
-        p[f"{vtype}-bg"], p[f"{vtype}-fg"] = tone(hue)
+        slug = vtype.replace(" ", "")
+        p[f"{slug}-bg"], p[f"{slug}-fg"] = tone(hue)
     return p
 
 
@@ -144,10 +151,10 @@ def set_theme(name, bg, accent):
 
 
 def _static_css():
-    chips = "".join(f".k-{t}{{background:var(--k-{t}-bg);color:var(--k-{t}-fg)}}" for t in VOUCHER_HUES)
+    chips = "".join(f".k-{t}{{background:var(--k-{t}-bg);color:var(--k-{t}-fg)}}" for t in (v.replace(" ", "") for v in VOUCHER_HUES))
     stagger = "".join(f".k-page>:nth-child({i}){{animation-delay:{i * 0.06:.2f}s}}" for i in range(1, 9))
     stagger += "".join(f".k-row:nth-child({i}){{animation-delay:{i * 0.03:.2f}s}}" for i in range(1, 13))
-    stagger += "".join(f".k-side .k-nav:nth-of-type({i}){{animation-delay:{i * 0.05:.2f}s}}" for i in range(1, 14))
+    stagger += "".join(f".k-side .k-nav:nth-of-type({i}){{animation-delay:{i * 0.05:.2f}s}}" for i in range(1, 17))
     return CSS + chips + stagger
 
 
