@@ -135,6 +135,12 @@ def current():
     return palette(t["bg"], t["accent"])
 
 
+def series_colors(p, n):
+    """`n` chart colours stepped round the hue wheel from the accent by the golden angle, so neighbours never clash."""
+    h, s, l = _to_hsl(p["accent"])
+    return [_hsl(h + i * 137.5, min(s, 0.8), l) for i in range(n)]
+
+
 def _vars_css(p):
     items = ";".join(f"--k-{k}:{v}" for k, v in p.items() if k != "dark")
     items += f";--q-primary:{p['accent']};--q-secondary:{p['accent2']};--q-accent:{p['accent3']}"
@@ -233,13 +239,20 @@ body .q-card.k-hero:hover{transform:translateY(-3px)}
 .k-table tbody tr:last-child td{font-weight:700}
 
 /* financial statements */
-.k-stmt{padding:7px 14px;border-radius:12px;transition:background-color .2s var(--k-ease)}
+.k-stmt{padding:7px 14px;border-radius:12px;transition:background-color .2s var(--k-ease),transform .2s var(--k-ease)}
 .k-stmt:hover{background:var(--k-accent-soft)}
 .k-stmt-head{color:var(--k-muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding-top:16px}
 .k-stmt-head:hover{background:transparent}
 .k-stmt-item{padding-left:30px}
+.k-stmt-group{font-weight:700}
 .k-stmt-sub{font-weight:700;border-top:1px solid var(--k-border);border-radius:0 0 12px 12px}
 .k-stmt-total{font-weight:800;font-size:1.1rem;background:var(--k-surface2);margin-top:10px}
+.k-stmt-cols{color:var(--k-muted);font-size:12px;font-weight:700;background:var(--k-surface2);margin-bottom:4px}
+.k-stmt-cols:hover{background:var(--k-surface2)}
+.k-stmt.k-drill{cursor:pointer}
+.k-stmt.k-drill:hover{transform:translateX(4px)}
+.k-go{opacity:0;color:var(--k-accent);transition:opacity .2s var(--k-ease),transform .2s var(--k-ease)}
+.k-drill:hover .k-go{opacity:1;transform:translateX(2px)}
 
 /* buttons */
 .q-btn{transition:transform .2s var(--k-ease),box-shadow .25s var(--k-ease),background-color .25s var(--k-ease),filter .2s}

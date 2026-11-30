@@ -1,2 +1,4 @@
 khata.db
 .DS_Store
+__pycache__/
+.nicegui/

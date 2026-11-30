@@ -23,11 +23,12 @@ def header(title, subtitle=""):
 
 def stat(title, value, icon, tone):
     """tone: 'pos', 'neg' or 'acc'."""
-    with ui.card().classes("k-card k-stat gap-3 min-w-[220px] grow"):
+    with ui.card().classes("k-card k-stat gap-3 min-w-[220px] grow") as card:
         with ui.element("div").classes(f"k-icon k-tone-{tone}"):
             ui.icon(icon).classes("text-xl")
         ui.label(title).classes("k-muted text-sm")
         ui.label(money(value)).classes("text-2xl font-bold num")
+    return card
 
 
 def table(columns, rows):
