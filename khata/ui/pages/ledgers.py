@@ -1,9 +1,88 @@
 from nicegui import ui
 
-from ...accounting import balances, base_currency, create_ledger, currencies, drcr, fc_balance, money, revalue, today
+from ... import gst, tds
+from ...accounting import (DEDUCTEE_TYPES, balances, base_currency, create_ledger, currencies, drcr, fc_balance, ledger_details,
+                           money, revalue, today, update_ledger)
 from ...db import GROUPS, PARTY_GROUPS, q
 from ..components import header, table
 from ..router import navigate, page
+
+STATE_OPTIONS = {code: f"{code} {name}" for code, name in gst.STATES.items()}
+PARTY_KEYS = ("gstin", "gst_type", "state", "pan", "deductee", "address", "city", "pin")
+ITEM_KEYS = ("hsn", "gst_rate", "tax_section")
+
+
+def details_form(values, grp):
+    """GST, TDS and address inputs. `grp` is the group select, or a fixed group name. Returns a reader for the values."""
+    sections = {code: f"{code} {name} ({kind})" for code, kind, name, *_ in tds.sections()}
+    f = {}
+    with ui.expansion("GST, TDS and address", icon="receipt_long").classes("w-full") as box:
+        party = ui.column().classes("gap-2")
+        with party:
+            with ui.row().classes("items-end gap-3"):
+                f["gstin"] = ui.input("GSTIN", value=values.get("gstin") or "").props("outlined dense").classes("w-48")
+                f["gst_type"] = ui.select(list(gst.REG_TYPES), value=values.get("gst_type"), label="GST registration") \
+                    .props("outlined dense clearable").classes("w-44")
+                f["state"] = ui.select(STATE_OPTIONS, value=values.get("state"), label="State", with_input=True) \
+                    .props("outlined dense clearable").classes("w-56")
+                f["pan"] = ui.input("PAN", value=values.get("pan") or "").props("outlined dense").classes("w-36")
+                f["deductee"] = ui.select(list(DEDUCTEE_TYPES), value=values.get("deductee"), label="Deductee type") \
+                    .props("outlined dense clearable").classes("w-44")
+            with ui.row().classes("items-end gap-3"):
+                f["address"] = ui.input("Address", value=values.get("address") or "").props("outlined dense").classes("w-96")
+                f["city"] = ui.input("City", value=values.get("city") or "").props("outlined dense").classes("w-40")
+                f["pin"] = ui.input("PIN", value=values.get("pin") or "").props("outlined dense").classes("w-28")
+        item = ui.row().classes("items-end gap-3")
+        with item:
+            f["hsn"] = ui.input("HSN/SAC", value=values.get("hsn") or "").props("outlined dense").classes("w-32")
+            f["gst_rate"] = ui.select(list(gst.RATES), value=values.get("gst_rate"), label="GST rate %") \
+                .props("outlined dense clearable").classes("w-32")
+            f["tax_section"] = ui.select(sections, value=values.get("tax_section"), label="TDS/TCS section") \
+                .props("outlined dense clearable").classes("w-80")
+
+    def income_or_expense(g):
+        return GROUPS.get(g) in ("I", "E")
+
+    if isinstance(grp, str):
+        party.set_visibility(not income_or_expense(grp))
+        item.set_visibility(income_or_expense(grp))
+    else:
+        party.bind_visibility_from(grp, "value", backward=lambda g: not income_or_expense(g))
+        item.bind_visibility_from(grp, "value", backward=income_or_expense)
+    box.value = any(values.get(k) for k in PARTY_KEYS + ITEM_KEYS)
+
+    def read():
+        g = grp if isinstance(grp, str) else grp.value
+        keys = ITEM_KEYS if income_or_expense(g) else PARTY_KEYS
+        return {k: f[k].value if k == "gst_rate" else (f[k].value or None) for k in keys}
+
+    return read
+
+
+def edit_dialog(lid):
+    d = ledger_details(lid)
+    with ui.dialog() as dlg, ui.card().classes("k-card w-[60rem] max-w-full gap-3"):
+        ui.label(f"Edit {d['name']}").classes("text-2xl font-extrabold")
+        ui.label(d["grp"]).classes("k-muted")
+        with ui.row().classes("items-end gap-3"):
+            name = ui.input("Name", value=d["name"]).props("outlined dense").classes("w-64")
+            billwise = ui.switch("Bill-by-bill", value=bool(d["billwise"]))
+            days = ui.number("Credit days", value=d["credit_days"] or 0, min=0, format="%d").props("outlined dense").classes("w-32")
+        read = details_form(d, d["grp"])
+
+        def save():
+            try:
+                update_ledger(lid, name.value, billwise.value, days.value or 0, **read())
+            except ValueError as e:
+                return ui.notify(str(e), type="negative")
+            dlg.close()
+            ui.notify("Ledger updated", type="positive")
+            navigate("Ledgers")
+
+        with ui.row().classes("gap-2"):
+            ui.button("Save", icon="check", on_click=save).props("unelevated no-caps rounded")
+            ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
+    dlg.open()
 
 
 def statement(lid):
@@ -42,7 +121,9 @@ def statement(lid):
                     navigate("Ledgers")
 
                 ui.button("Revalue", icon="currency_exchange", on_click=go).props("unelevated no-caps rounded")
-        ui.button("Close", on_click=dlg.close).props("flat no-caps")
+        with ui.row().classes("gap-2"):
+            ui.button("Edit details", icon="edit", on_click=lambda: (dlg.close(), edit_dialog(lid))).props("flat no-caps")
+            ui.button("Close", on_click=dlg.close).props("flat no-caps")
     dlg.open()
 
 
@@ -62,23 +143,25 @@ def ledgers():
             billwise = ui.switch("Bill-by-bill", value=True)
             days = ui.number("Credit days", value=0, min=0, format="%d").props("outlined dense").classes("w-32")
             days.bind_visibility_from(billwise, "value")
+        read = details_form({}, grp)
 
-            def add():
-                try:
-                    create_ledger(name.value, grp.value, (opening.value or 0) * (1 if side.value == "Dr" else -1),
-                                  cur.value if cur else None, billwise.value, days.value or 0)
-                except ValueError as e:
-                    return ui.notify(str(e), type="negative")
-                navigate("Ledgers")
+        def add():
+            try:
+                create_ledger(name.value, grp.value, (opening.value or 0) * (1 if side.value == "Dr" else -1),
+                              cur.value if cur else None, billwise.value, days.value or 0, **read())
+            except ValueError as e:
+                return ui.notify(str(e), type="negative")
+            navigate("Ledgers")
 
-            ui.button("Create ledger", icon="add", on_click=add).props("unelevated no-caps rounded")
+        ui.button("Create ledger", icon="add", on_click=add).props("unelevated no-caps rounded")
     fx = dict(q("SELECT id,currency FROM ledgers WHERE currency IS NOT NULL"))
+    gstins = dict(q("SELECT id,gstin FROM ledgers WHERE gstin IS NOT NULL"))
     with ui.card().classes("k-card w-full"):
         for lid, nm, g, bal in balances():
             with ui.row().classes("k-row w-full items-center no-wrap gap-4 cursor-pointer").on("click", lambda i=lid: statement(i)):
                 ui.label(nm[:1].upper()).classes("k-icon k-tone-acc font-bold")
                 ui.label(nm).classes("w-48 font-semibold")
-                ui.label(g).classes("grow k-muted")
+                ui.label(f"{g} · {gstins[lid]}" if lid in gstins else g).classes("grow k-muted")
                 if lid in fx:
                     ui.label(f"{drcr(fc_balance(lid)[1])} {fx[lid]}").classes("w-44 text-right num k-muted")
                 ui.label(drcr(bal)).classes("w-40 text-right num font-semibold")

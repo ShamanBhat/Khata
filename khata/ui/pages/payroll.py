@@ -1,4 +1,5 @@
 import datetime as dt
+import re
 
 from nicegui import ui
 
@@ -43,13 +44,17 @@ def payroll():
             hra = ui.number("HRA", value=0, min=0).props("outlined dense").classes("w-28")
             allow = ui.number("Allowances", value=0, min=0).props("outlined dense").classes("w-32")
             tds = ui.number("TDS %", value=0, min=0, max=100).props("outlined dense").classes("w-24")
+            pan = ui.input("PAN").props("outlined dense").classes("w-36")
             pf = ui.switch("PF on basic", value=True)
 
             def add():
                 if not name.value or not name.value.strip():
                     return ui.notify("Enter the employee's name", type="negative")
-                run("INSERT INTO employees(name,basic,hra,allowance,pf,tds_pct) VALUES(?,?,?,?,?,?)", name.value.strip(),
-                    basic.value or 0, hra.value or 0, allow.value or 0, int(pf.value), tds.value or 0)
+                pan_no = (pan.value or "").strip().upper() or None
+                if pan_no and not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan_no):
+                    return ui.notify("A PAN has 5 letters, 4 digits and a letter", type="negative")
+                run("INSERT INTO employees(name,basic,hra,allowance,pf,tds_pct,pan) VALUES(?,?,?,?,?,?,?)", name.value.strip(),
+                    basic.value or 0, hra.value or 0, allow.value or 0, int(pf.value), tds.value or 0, pan_no)
                 navigate("Payroll")
 
             ui.button("Add", icon="add", on_click=add).props("unelevated no-caps rounded")

@@ -1,7 +1,36 @@
-from .db import q
+import sqlite3
+
+from . import gst
+from .db import q, run
 
 # Moves of one item up to a date, optionally leaving out one voucher's own moves.
 MOVES = "FROM stock_moves WHERE item_id=?1 AND (?2 IS NULL OR date<=?2) AND (?3 IS NULL OR voucher_id IS NOT ?3)"
+
+
+def _tax_details(hsn, gst_rate, uqc):
+    hsn = (hsn or "").strip() or None
+    if hsn and not gst.hsn_ok(hsn):
+        raise ValueError("HSN codes have 4 to 8 digits")
+    if gst_rate is not None and gst_rate not in gst.RATES:
+        raise ValueError(f"{gst_rate}% is not a GST rate")
+    if uqc and uqc not in gst.UQCS:
+        raise ValueError(f"{uqc} is not a GST unit")
+    return hsn, gst_rate, uqc or None
+
+
+def add_item(name, unit, opening_qty=0, opening_rate=0, hsn=None, gst_rate=None, uqc=None):
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Enter an item name")
+    try:
+        return run("INSERT INTO stock_items(name,unit,opening_qty,opening_rate,hsn,gst_rate,uqc) VALUES(?,?,?,?,?,?,?)",
+                   name, unit, opening_qty or 0, opening_rate or 0, *_tax_details(hsn, gst_rate, uqc)).lastrowid
+    except sqlite3.IntegrityError:
+        raise ValueError("That item already exists") from None
+
+
+def update_item_tax(item_id, hsn, gst_rate, uqc):
+    run("UPDATE stock_items SET hsn=?,gst_rate=?,uqc=? WHERE id=?", *_tax_details(hsn, gst_rate, uqc), item_id)
 
 
 def position(item_id, upto=None, exclude_voucher=None):
