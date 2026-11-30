@@ -121,11 +121,20 @@ Choose **TDS** or **TCS** at the top.
 - **Sections**: rates for individuals/HUF, others and no PAN, and the per-payment and yearly limits. The defaults follow the Income-tax Act, 1961 for FY 2025-26; from 1 April 2026 the Income-tax Act, 2025 renumbers sections, so review them.
 
 ### Reports
-Choose an optional **From** and **To** date. Trial balance and balance sheet are as at the To date; profit and loss covers the range.
+Choose a **Period** (this or last month, quarter or financial year, year to date, or all dates), or type **From** and **To** dates for a custom range. Financial years run from April to March, and the page opens on this financial year. Trial balance and balance sheet are as at the To date; the other reports cover the range.
 
-- **Trial balance**: every ledger balance, with equal Dr and Cr totals.
+- **Dashboard**: sales, gross and net profit, and cash and bank, then charts of monthly sales, purchases and expenses, cash and bank at each month end, the biggest expenses, top customers and what customers owe by days past due. Click a card, bar, point or slice to see what makes it up; the ageing chart opens Outstanding.
+- **Trial balance**: every ledger balance under its group, with equal Dr and Cr totals.
+- **Group summary**: opening balance, debits, credits and closing balance of each group for the period.
 - **Profit & loss**: sales and direct incomes, cost of goods sold (opening stock plus purchases less closing stock), direct expenses, gross profit, then indirect incomes and expenses down to net profit or loss.
-- **Balance sheet**: assets against liabilities. A "Difference in opening balances" row appears if your opening balances do not net to zero.
+- **Balance sheet**: liabilities, profit and assets by group. A "Difference in opening balances" row appears if your opening balances do not net to zero.
+- **Cash flow**: by the indirect method. Net profit is adjusted for the change in stock, debtors, creditors and other current items (operating), then fixed assets (investing), and capital and loans (financing). The net change always equals the change in cash and bank.
+- **Fund flow**: sources of funds (profit, new capital and loans, sale of fixed assets) against applications (losses, repayments, purchase of fixed assets), with the schedule of changes in working capital. Working capital is cash, bank, debtors, other current assets and stock, less creditors, duties and other current liabilities.
+- **Ratios**: current, quick and cash ratios, debt to equity, gross and net margin, return on capital employed, stock turnover, and debtor and creditor days, each with how it is worked out and the figures used.
+
+**Drill down:** rows with an arrow on hover open what they are made of: a group opens its ledgers, a ledger opens its vouchers with a running balance, and a voucher opens its lines and stock. Keep clicking to go deeper; **Open voucher** takes you to the voucher to edit it.
+
+**Export:** the **Export** button downloads this report or all reports for the period as an Excel workbook (one sheet per report) or a PDF. Every drill-down window has its own Export button too.
 
 ### Settings
 - **Business and GST**: legal and trade name, GSTIN (the state comes from it), address, PIN, TAN and whether e-invoicing applies to you.

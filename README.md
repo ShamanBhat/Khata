@@ -15,7 +15,7 @@ Built with Python, NiceGUI and SQLite.
 - **Analyse by cost centre** and compare actuals with budgets.
 - **Handle Indian GST and TDS/TCS**: GST on sales and purchases with HSN codes, GSTR-1 and GSTR-3B JSON, e-invoice and e-way bill JSON, GSTR-2B input tax credit matching, and TDS/TCS by section with limits, challans and interest.
 - **Run payroll** by calculating monthly salaries with PF and TDS, posting them to the books and recording payment.
-- **See reports**: trial balance, trading and profit and loss, and balance sheet for any period, plus a dashboard of cash, receivables, payables and profit.
+- **See reports**: trial balance, group summary, profit and loss, balance sheet, cash flow and fund flow statements and ratio analysis for any period. Click any figure to see the ledgers and vouchers behind it, export to Excel or PDF, and explore an interactive dashboard.
 
 ## Learn more
 

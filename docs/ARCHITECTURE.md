@@ -20,6 +20,12 @@ flowchart TD
     pages --> tds[tds.py]
     pages --> production[production.py]
     pages --> orders[orders.py]
+    pages --> reports[reports.py]
+    pages --> export[export.py]
+    export --> reports
+    reports --> accounting
+    reports --> inventory
+    reports --> bills
     salary --> accounting
     banking --> accounting
     bills --> accounting
@@ -36,7 +42,7 @@ flowchart TD
     salary --> db
 ```
 
-The domain modules (`accounting`, `inventory`, `salary`, `banking`, `bills`, `costing`, `gst`, `tds`, `production`, `orders`) do not import anything from `ui/`, so they can be tested without NiceGUI. `gst` and `inventory` import only `db` (and `inventory` imports `gst`), because `accounting` uses them to validate vouchers.
+The domain modules (`accounting`, `inventory`, `salary`, `banking`, `bills`, `costing`, `gst`, `tds`, `production`, `orders`, `reports`, `export`) do not import anything from `ui/`, so they can be tested without NiceGUI. `gst` and `inventory` import only `db` (and `inventory` imports `gst`), because `accounting` uses them to validate vouchers.
 
 ## Layout
 
@@ -54,6 +60,8 @@ khata/bills.py           open bills and outstanding ageing
 khata/costing.py         cost centres and budgets
 khata/gst.py             GSTIN checks, GST on vouchers, GSTR-1/3B, e-invoice and e-way bill JSON, GSTR-2B matching
 khata/tds.py             TDS/TCS sections, deduction limits, register, challans and interest
+khata/reports.py         statements, cash and fund flow, ratios, drill-down, periods and dashboard figures
+khata/export.py          Excel (.xlsx) and PDF files for reports, using the standard library only
 khata/ui/theme.py        fonts, colors, CSS
 khata/ui/router.py       page registry and navigation
 khata/ui/components.py   shared widgets
@@ -199,6 +207,18 @@ erDiagram
 - `pay_challan()` posts a Payment (TDS/TCS Payable and any interest against a bank) and links the month's deductions; `delete_challan()` reverses it.
 - `register()` and `register_csv()` list deductions with PAN and challan details.
 
+### reports.py
+- A `Report` is a title, subtitle, column names, column `kinds` (`text`, `money`, `drcr` or `qty`) and `Row`s. Each row has cells, a `style` (`head`, `group`, `item`, `sub` or `total`), an indent `level` and an optional `drill` target. The UI, the Excel export and the PDF export all render this one model, so a new report needs no UI or export code.
+- Statements: `trial_balance(upto)`, `group_summary(since, upto, groups)`, `profit_and_loss()`, `balance_sheet(upto)`, `cash_flow()`, `fund_flow()` (the statement and `working_capital()`) and `ratios()`. `all_reports()` returns them all for one period.
+- Cash flow uses the indirect method. Because every voucher balances, the movement in cash and bank equals minus the movement in every other ledger, and profit equals minus the movement in income and expense ledgers plus the change in stock. So profit adjusted for stock, current assets and liabilities, fixed assets, capital and loans always equals the change in cash. Fund flow uses the same identity with working capital (cash, bank, debtors, current assets and stock less creditors, duties and current liabilities) in place of cash.
+- Drill targets are `("group", names)`, `("ledger", id)`, `("voucher", id)`, `("stock", date or "opening")` and `("report", "pnl" or "working capital")`. `drill(target, since, upto)` returns the reports behind one: a group summary of ledgers, `ledger_vouchers()` with a running balance, `voucher_detail()` with lines and stock, `stock_values()` or a statement.
+- `periods(today)` gives the preset ranges; financial years run April to March.
+- Dashboard figures: `key_figures()`, `monthly()` (sales, purchases, expenses and month-end cash for up to 24 months), `expense_breakdown()`, `top_customers()` and `receivable_ageing()`.
+
+### export.py
+- `xlsx(reports)` writes a minimal Office Open XML workbook with `zipfile`: one sheet per report (names cut to 31 characters and made unique), inline strings, bold headings and totals, and number formats `#,##0.00` and `Dr`/`Cr` for balances. Numbers stay numbers, so the sheets can be summed and filtered.
+- `pdf(reports, heading)` writes a PDF 1.4 by hand on A4 with the built-in Helvetica fonts. Helvetica's character widths are used to right-align amounts and to cut long text. Each report starts on a new page, column headings repeat on continuation pages, and every page has the business name and page number. Text is Latin-1, so other characters print as `?`.
+
 ### Balance sheet identity
 The reports rely on this identity:
 
@@ -212,6 +232,7 @@ The opening difference is the sum of all ledger balances, which is zero when ope
 - **Shell** (`ui/shell.py`): builds the sidebar from `REGISTRY`, creates the main column and opens Overview.
 - **State**: the sidebar buttons and main column are stored in `app.storage.client`, so each browser tab has its own.
 - **Components** (`ui/components.py`): `header`, `stat`, `table`, `download`, `voucher_list` and `delete_voucher`.
+- **Reports page** (`ui/pages/reports.py`): `render_report()` draws any `Report` as statement rows and makes rows with a drill target clickable. `drill_dialog()` opens the target's reports in a dialog, which can open further dialogs. Only the selected tab is built, and it is rebuilt when the tab or period changes. Dashboard charts use `ui.echart` with `on_point_click`, coloured by `theme.series_colors()`, which steps round the hue wheel from the accent by the golden angle.
 - **Theme** (`ui/theme.py`): `palette(bg, accent)` derives every color from a background and an accent (split-complement and triad hues, a contrast-checked accent, light or dark mode from background luminance). The result is written as CSS variables on `body`, so a theme change applies live. The choice is saved in `app.storage.general`.
 - **Appearance** (`ui/appearance.py`): dialog with preset themes and custom background and accent pickers, opened from the sidebar.
 
@@ -227,7 +248,7 @@ The opening difference is the sum of all ledger balances, which is zero when ope
 python -m unittest discover -s tests -t .
 ```
 
-Tests set `KHATA_DB=:memory:` and cover voucher validation, editing, series and the period lock, post-dated vouchers, bank reconciliation, bills and ageing, cost centres and budgets, currencies, cost of goods sold, the balance sheet identity, salary posting, GSTIN checks, GST on vouchers, GSTR-1 and GSTR-3B, e-invoice and e-way bill JSON, GSTR-2B matching, TDS/TCS limits and challans, godown transfers, batches and expiry, FIFO/LIFO/average valuation, manufacturing, orders and delivery notes, reorder suggestions and price lists. They do not need NiceGUI.
+Tests set `KHATA_DB=:memory:` and cover voucher validation, editing, series and the period lock, post-dated vouchers, bank reconciliation, bills and ageing, cost centres and budgets, currencies, cost of goods sold, the balance sheet identity, salary posting, GSTIN checks, GST on vouchers, GSTR-1 and GSTR-3B, e-invoice and e-way bill JSON, GSTR-2B matching, TDS/TCS limits and challans, godown transfers, batches and expiry, FIFO/LIFO/average valuation, manufacturing, orders and delivery notes, reorder suggestions and price lists, and reports: cash flow and fund flow tie-outs, ratios, group summaries, drill-down, period presets, dashboard figures and the structure of the Excel and PDF files. They do not need NiceGUI.
 
 ## Adding a screen
 
@@ -254,3 +275,4 @@ The sidebar picks it up automatically.
 - GST is recorded on Sales and Purchase vouchers only. There are no credit or debit notes, exports, SEZ supplies, cess or composition returns, and ITC reversals and ineligible ITC are reported as zero.
 - The app writes the JSON files but does not talk to the GST, IRP or e-way bill portals. File layouts follow the published schemas and should be checked with the official offline tools.
 - TDS/TCS section defaults follow the Income-tax Act, 1961 as amended for FY 2025-26 and are editable. The Income-tax Act, 2025 renumbers sections from 1 April 2026. Lower deduction certificates, quarterly returns (24Q/26Q/27EQ) and Form 16/16A are not covered; salary TDS uses the employee's TDS %.
+- Cash flow and fund flow classify by group: Fixed Assets is investing, Capital Account and Loans (Liability) are financing, and everything else is operating. Ratios use closing balances, not averages, except stock turnover. Reports compare one period; there is no side-by-side comparison of periods.
