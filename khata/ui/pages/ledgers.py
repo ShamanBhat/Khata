@@ -48,7 +48,7 @@ def ledgers():
     with ui.card().classes("k-card w-full"):
         for lid, nm, g, bal in balances():
             with ui.row().classes("k-row w-full items-center no-wrap gap-4 cursor-pointer").on("click", lambda i=lid: statement(i)):
-                ui.label(nm[:1].upper()).classes("k-icon font-bold").style("background:#e8e1ff;color:#5136d6")
+                ui.label(nm[:1].upper()).classes("k-icon k-tone-acc font-bold")
                 ui.label(nm).classes("w-48 font-semibold")
                 ui.label(g).classes("grow k-muted")
                 ui.label(drcr(bal)).classes("w-40 text-right num font-semibold")

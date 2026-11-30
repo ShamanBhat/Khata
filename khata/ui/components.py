@@ -10,15 +10,16 @@ from .router import navigate
 def header(title, subtitle=""):
     with ui.row().classes("w-full items-end justify-between"):
         with ui.column().classes("gap-0"):
-            ui.label(title).classes("text-3xl font-extrabold")
+            ui.label(title).classes("text-4xl font-extrabold k-title")
             if subtitle:
                 ui.label(subtitle).classes("k-muted")
-        ui.label(dt.date.today().strftime("%d %b %Y")).classes("k-chip bg-white k-muted")
+        ui.label(dt.date.today().strftime("%d %b %Y")).classes("k-chip k-pill")
 
 
-def stat(title, value, icon, bg, fg):
-    with ui.card().classes("k-card gap-3 min-w-[220px] grow"):
-        with ui.element("div").classes("k-icon").style(f"background:{bg};color:{fg}"):
+def stat(title, value, icon, tone):
+    """tone: 'pos', 'neg' or 'acc'."""
+    with ui.card().classes("k-card k-stat gap-3 min-w-[220px] grow"):
+        with ui.element("div").classes(f"k-icon k-tone-{tone}"):
             ui.icon(icon).classes("text-xl")
         ui.label(title).classes("k-muted text-sm")
         ui.label(money(value)).classes("text-2xl font-bold num")

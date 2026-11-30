@@ -17,6 +17,7 @@ def page(name, icon):
 
 def navigate(name):
     s = state()
+    s["current"] = name
     s["main"].clear()
     with s["main"]:
         REGISTRY[name][1]()
