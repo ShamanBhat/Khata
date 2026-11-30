@@ -1,7 +1,7 @@
 import calendar
 import datetime as dt
 
-from .accounting import ensure_ledger, post_voucher
+from .accounting import Deduction, ensure_ledger, post_voucher
 from .db import conn, q
 
 PF_RATE = 0.12  # employee PF, as a share of basic
@@ -32,7 +32,8 @@ def post_run(month):
     if t["tds"]:
         lines.append((ensure_ledger("TDS Payable", "Duties & Taxes"), -t["tds"]))
     y, m = map(int, month.split("-"))
-    vid, _ = post_voucher(f"{month}-{calendar.monthrange(y, m)[1]:02d}", "Journal", f"Salary for {month}", lines)
+    taxes = [Deduction("TDS", "192", p["gross"], e[6], p["gross"], p["tds"], employee=e[0]) for e, p in zip(emps, parts) if p["tds"]]
+    vid, _ = post_voucher(f"{month}-{calendar.monthrange(y, m)[1]:02d}", "Journal", f"Salary for {month}", lines, taxes=taxes)
     conn.execute("INSERT INTO payroll_runs(month,gross,pf,tds,net,voucher_id) VALUES(?,?,?,?,?,?)",
                  (month, t["gross"], t["pf"], t["tds"], t["net"], vid))
     conn.commit()

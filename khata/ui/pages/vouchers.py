@@ -1,14 +1,18 @@
 from nicegui import ui
 
-from ... import bills as billing
-from ...accounting import (PDC_TYPES, Line, base_currency, currencies, format_ref, load_voucher, lock_date, money,
-                           post_voucher, series_for, today)
+from ... import bills as billing, gst, tds
+from ...accounting import (PDC_TYPES, TAX_PAYABLE, Line, base_currency, currencies, ensure_ledger, format_ref, load_voucher,
+                           lock_date, money, post_voucher, series_for, today)
 from ...costing import centres
-from ...db import GROUPS, VOUCHER_TYPES, q
+from ...db import GROUPS, PARTY_GROUPS, VOUCHER_TYPES, q
+from ...gst import GstInfo
 from ..components import header
 from ..router import navigate, page
 
 NEW, AGST = "New ref", "Against"
+STATE_OPTIONS = {code: f"{code} {name}" for code, name in gst.STATES.items()}
+TAX_LEDGERS = set(gst.TAX_LEDGERS["out"] + gst.TAX_LEDGERS["in"])
+LEDGER_COLUMNS = "SELECT name,id,grp,billwise,currency,hsn,gst_rate,tax_section FROM ledgers"
 
 
 def fill(rows, total):
@@ -26,14 +30,29 @@ def fill(rows, total):
 @page("Vouchers", "edit_note")
 def vouchers(vid=None):
     base = base_currency()
+    co = gst.company()
     rates = {code: rate for code, _, rate in currencies()}
-    ledgers = {r[0]: r[1:] for r in q("SELECT name,id,grp,billwise,currency FROM ledgers ORDER BY name")}
+    # Ledger name -> (id, group, billwise, currency, hsn, gst rate, TDS/TCS section)
+    ledgers = {r[0]: r[1:] for r in q(f"{LEDGER_COLUMNS} ORDER BY name")}
     names = list(ledgers)
     ledger_names = {v[0]: k for k, v in ledgers.items()}
     cc_ids = {name: cid for cid, name in centres()}
     cc_names = {cid: name for name, cid in cc_ids.items()}
     stock_ids = {r[1]: r[0] for r in q("SELECT id,name FROM stock_items ORDER BY name")}
     stock_names = {v: k for k, v in stock_ids.items()}
+    item_tax = {r[0]: r[1:] for r in q("SELECT name,hsn,gst_rate,uqc FROM stock_items")}
+    section_kind = dict(q("SELECT code,kind FROM tax_sections"))
+
+    def remember(lid):
+        """Add a ledger created after the page opened, such as a tax ledger, and return its name."""
+        row = q(f"{LEDGER_COLUMNS} WHERE id=?", lid)[0]
+        if row[0] not in ledgers:
+            ledgers[row[0]], ledger_names[lid] = row[1:], row[0]
+            names.append(row[0])
+        return row[0]
+
+    def new_row(hsn="", desc="", uqc=None, qty=None, taxable=None, rate=None):
+        return {"hsn": hsn, "desc": desc, "uqc": uqc, "qty": qty, "taxable": taxable, "rate": rate}
 
     def new_line(side="Dr"):
         return {"side": side, "ledger": None, "amount": None, "currency": base, "rate": 1.0, "instrument": "",
@@ -64,6 +83,12 @@ def vouchers(vid=None):
         items = [{"item": stock_names[i], "qty": abs(qty), "rate": rate} for i, qty, rate in data["stock"]] or [new_item()]
     else:
         lines, items = [new_line(), new_line("Cr")], [new_item()]
+    gi = data["gst"] if data else None
+    g = {"on": bool(gi) if data else bool(co["gstin"]), "party": ledger_names[gi.party] if gi else None,
+         "pos": gi.pos if gi else None, "rcm": gi.reverse_charge if gi else False,
+         "sref": (gi.supplier_ref or "") if gi else "", "sdate": (gi.supplier_date or "") if gi else "",
+         "rows": [new_row(*r) for r in gi.rows] if gi else []}
+    taxes = list(data["taxes"]) if data else []
 
     header(f"Edit {data['type']} {data['ref']}" if data else "New voucher", "Debits must equal credits")
     lock = lock_date()
@@ -88,6 +113,128 @@ def vouchers(vid=None):
     def refresh():
         line_ui.refresh()
         totals.refresh()
+        gst_ui.refresh()
+        tax_ui.refresh()
+
+    def signed(ln):
+        return base_amount(ln) if ln["side"] == "Dr" else -base_amount(ln)
+
+    def party_options():
+        payables = set(TAX_PAYABLE.values())
+        return [l["ledger"] for l in lines if l["ledger"] in ledgers and GROUPS[ledgers[l["ledger"]][1]] in ("A", "L")
+                and l["ledger"] not in TAX_LEDGERS and l["ledger"] not in payables]
+
+    def default_party():
+        opts = party_options()
+        return next((n for n in opts if ledgers[n][1] in PARTY_GROUPS), opts[0] if opts else None)
+
+    def rebalance(party):
+        """Set the party's line to whatever balances the voucher."""
+        others = round(sum(signed(l) for l in lines if l["ledger"] != party), 2)
+        ln = next(l for l in lines if l["ledger"] == party)
+        ln["side"] = "Cr" if others > 0 else "Dr"
+        ln["amount"] = round(abs(others) / ln["rate"], 2) if ln["currency"] != base and ln["rate"] else abs(others)
+
+    def rows_from_voucher():
+        stocked = [it for it in items if it["item"] and it["qty"]] if vtype.value in ("Sales", "Purchase") else []
+        if stocked:
+            return [new_row(item_tax[it["item"]][0] or "", it["item"], item_tax[it["item"]][2] or "NOS", it["qty"],
+                            round(it["qty"] * (it["rate"] or 0), 2), item_tax[it["item"]][1]) for it in stocked]
+        return [new_row(ledgers[l["ledger"]][4] or "", l["ledger"], "NA" if gst.is_service(ledgers[l["ledger"]][4]) else "OTH",
+                        None, base_amount(l), ledgers[l["ledger"]][5])
+                for l in lines if l["ledger"] in ledgers and GROUPS[ledgers[l["ledger"]][1]] in ("I", "E") and l["amount"]]
+
+    def fill_rows():
+        g["rows"] = rows_from_voucher()
+        if not g["rows"]:
+            ui.notify("Add stock items or an income or expense line first", type="warning")
+        gst_ui.refresh()
+
+    def gst_info():
+        if not g["party"]:
+            raise ValueError("Choose the GST party")
+        if not g["pos"]:
+            raise ValueError("Choose the place of supply")
+        rows = []
+        for r in g["rows"]:
+            if r["rate"] is None:
+                raise ValueError("Choose a GST rate on every GST line")
+            rows.append(((r["hsn"] or "").strip(), (r["desc"] or "").strip(), r["uqc"], r["qty"] or 0,
+                         round(r["taxable"] or 0, 2), r["rate"]))
+        return GstInfo(ledgers[g["party"]][0], g["pos"], rows, bool(g["rcm"]) and vtype.value == "Purchase",
+                       g["sref"], g["sdate"] or None)
+
+    def calculate_gst():
+        if not g["rows"]:
+            g["rows"] = rows_from_voucher()
+        if g["party"] not in party_options():
+            g["party"], g["pos"] = default_party(), None
+        if not g["party"]:
+            return ui.notify("Add the party's ledger to the voucher first", type="negative")
+        g["pos"] = g["pos"] or gst.default_pos(vtype.value, ledgers[g["party"]][0])
+        try:
+            _, inter, tax = gst.expected_lines(vtype.value, gst_info())
+        except ValueError as e:
+            return ui.notify(str(e), type="negative")
+        lines[:] = [l for l in lines if l["ledger"] not in TAX_LEDGERS]
+        for lid, amt in tax.items():
+            lines.append({**new_line("Dr" if amt > 0 else "Cr"), "ledger": remember(lid), "amount": abs(amt)})
+        rebalance(g["party"])
+        refresh()
+        ui.notify(f"{'IGST' if inter else 'CGST and SGST'} worked out", type="positive")
+
+    def party_changed(name):
+        g["party"] = name
+        g["pos"] = gst.default_pos(vtype.value, ledgers[name][0]) if name else None
+        gst_ui.refresh()
+
+    def deductee():
+        if g["on"] and g["party"] in party_options() and ledgers[g["party"]][1] in PARTY_GROUPS:
+            return g["party"]
+        return next((l["ledger"] for l in lines if l["ledger"] in ledgers and ledgers[l["ledger"]][1] in PARTY_GROUPS), None)
+
+    def calculate_taxes():
+        party = deductee()
+        if not party:
+            return ui.notify("Add the deductee's ledger (a debtor or creditor) to the voucher", type="negative")
+        payables = set(TAX_PAYABLE.values())
+        per_section = {}
+        for l in lines:
+            sec = ledgers[l["ledger"]][6] if l["ledger"] in ledgers else None
+            if sec:
+                per_section[sec] = per_section.get(sec, 0) + base_amount(l)
+        if not per_section:
+            return ui.notify("None of the voucher's ledgers has a TDS or TCS section", type="negative")
+        # TCS is on the whole amount received from the buyer, TDS on the expense line.
+        gross = abs(round(sum(signed(l) for l in lines if l["ledger"] not in (party, *payables)), 2))
+        try:
+            found = [tds.suggest(sec, ledgers[party][0], amt if section_kind.get(sec) == "TDS" else gross, date.value, vid)
+                     for sec, amt in per_section.items()]
+        except ValueError as e:
+            return ui.notify(str(e), type="negative")
+        lines[:] = [l for l in lines if l["ledger"] not in payables]
+        for kind, name in TAX_PAYABLE.items():
+            total = sum(t.amount for t in found if t.kind == kind)
+            if total:
+                lines.append({**new_line("Cr"), "ledger": remember(ensure_ledger(name, "Duties & Taxes")), "amount": total})
+        taxes[:] = found
+        rebalance(party)
+        refresh()
+
+    def clear_taxes():
+        payables = set(TAX_PAYABLE.values())
+        lines[:] = [l for l in lines if l["ledger"] not in payables]
+        taxes.clear()
+        if deductee():
+            rebalance(deductee())
+        refresh()
+
+    def type_changed():
+        set_series()
+        if g["party"] in ledgers:
+            g["pos"] = gst.default_pos(vtype.value, ledgers[g["party"]][0])
+        gst_ui.refresh()
+        tax_ui.refresh()
 
     def ledger_changed(ln, name):
         info = ledgers.get(name)
@@ -109,7 +256,7 @@ def vouchers(vid=None):
     with ui.card().classes("k-card w-full gap-4"):
         with ui.row().classes("items-end gap-4"):
             vtype = ui.select(VOUCHER_TYPES, value=data["type"] if data else "Payment", label="Type",
-                              on_change=lambda: set_series()).props("outlined dense").classes("w-44")
+                              on_change=lambda: type_changed()).props("outlined dense").classes("w-44")
             series = ui.select({}, label="Series").props("outlined dense").classes("w-56")
             date = ui.input("Date", value=data["date"] if data else today()).props("type=date outlined dense").classes("w-48")
             pdc = ui.switch("Post-dated", value=data["pdc"] if data else False)
@@ -227,10 +374,78 @@ def vouchers(vid=None):
                     ui.button("Add item", icon="add", on_click=lambda: (items.append(new_item()), item_ui.refresh())).props("flat no-caps")
                     ui.button("Fill amounts from items", icon="calculate", on_click=fill_amounts).props("flat no-caps")
         items_box.bind_visibility_from(vtype, "value", backward=lambda v: v in ("Sales", "Purchase"))
+
+        @ui.refreshable
+        def gst_ui():
+            if vtype.value not in ("Sales", "Purchase"):
+                return
+            ui.separator()
+            with ui.row().classes("items-center gap-3"):
+                ui.label("GST").classes("font-bold")
+                if co["gstin"]:
+                    ui.switch("Record GST", value=g["on"], on_change=lambda e: (g.update(on=e.value), gst_ui.refresh()))
+            if not co["gstin"]:
+                ui.label("Add your GSTIN in Settings to record GST on sales and purchases.").classes("k-muted")
+                return
+            if not g["on"]:
+                return
+            opts = party_options()
+            if g["party"] not in opts:
+                g["party"] = default_party()
+                g["pos"] = gst.default_pos(vtype.value, ledgers[g["party"]][0]) if g["party"] else co["state"]
+            with ui.row().classes("items-end gap-3"):
+                ui.select(opts, value=g["party"], label="Party", on_change=lambda e: party_changed(e.value)) \
+                    .props("outlined dense").classes("w-56")
+                ui.select(STATE_OPTIONS, value=g["pos"], label="Place of supply", with_input=True,
+                          on_change=lambda e: (g.update(pos=e.value), gst_ui.refresh())).props("outlined dense").classes("w-60")
+                if vtype.value == "Purchase":
+                    ui.switch("Reverse charge").bind_value(g, "rcm")
+                    ui.input("Supplier invoice no.").bind_value(g, "sref").props("outlined dense").classes("w-44")
+                    ui.input("Supplier invoice date").bind_value(g, "sdate").props("type=date outlined dense").classes("w-44")
+                if g["party"] and g["pos"]:
+                    inter = gst.is_inter(vtype.value, g["pos"], ledgers[g["party"]][0])
+                    ui.label("Inter-state: IGST" if inter else "Intra-state: CGST and SGST").classes("k-chip k-still k-tone-acc")
+            for r in g["rows"]:
+                with ui.row().classes("items-center gap-2"):
+                    ui.input("HSN/SAC").bind_value(r, "hsn").props("outlined dense").classes("w-28")
+                    ui.input("Description").bind_value(r, "desc").props("outlined dense").classes("w-56")
+                    ui.select(list(gst.UQCS), label="Unit").bind_value(r, "uqc").props("outlined dense").classes("w-24")
+                    ui.number("Qty", min=0).bind_value(r, "qty").props("outlined dense").classes("w-24")
+                    ui.number("Taxable value", format="%.2f", min=0).bind_value(r, "taxable").props("outlined dense").classes("w-36")
+                    ui.select(list(gst.RATES), label="Rate %").bind_value(r, "rate").props("outlined dense").classes("w-24")
+                    ui.button(icon="close", on_click=lambda r=r: (g["rows"].remove(r), gst_ui.refresh())).props("flat round dense")
+            with ui.row().classes("gap-2"):
+                ui.button("Fill from voucher", icon="playlist_add", on_click=fill_rows).props("flat no-caps")
+                ui.button("Add GST line", icon="add", on_click=lambda: (g["rows"].append(new_row()), gst_ui.refresh())) \
+                    .props("flat no-caps")
+                ui.button("Calculate GST", icon="calculate", on_click=calculate_gst).props("unelevated no-caps rounded")
+
+        @ui.refreshable
+        def tax_ui():
+            if not taxes and not any(l["ledger"] in ledgers and ledgers[l["ledger"]][6] for l in lines):
+                return
+            ui.separator()
+            ui.label("TDS / TCS").classes("font-bold")
+            for t in taxes:
+                who = ledger_names.get(t.party, "employee")
+                ui.label(f"{t.kind} {t.section} for {who}: {t.rate:g}% on {money(t.taxable)} = {money(t.amount)}") \
+                    .classes("k-chip k-still k-tone-acc num")
+            if any(not t.taxable for t in taxes):
+                ui.label("Below the limit, so nothing is deducted now. The amount still counts towards the yearly limit.") \
+                    .classes("k-muted text-sm")
+            with ui.row().classes("gap-2"):
+                ui.button("Calculate TDS/TCS", icon="calculate", on_click=calculate_taxes).props("unelevated no-caps rounded")
+                if taxes:
+                    ui.button("Remove", icon="close", on_click=clear_taxes).props("flat no-caps")
+
+        with ui.column().classes("w-full gap-2"):
+            gst_ui()
+        with ui.column().classes("w-full gap-2"):
+            tax_ui()
         narration = ui.input("Narration", value=data["narration"] if data else "").props("outlined dense").classes("w-full max-w-2xl")
 
         def to_line(ln):
-            lid, grp, billwise, _ = ledgers[ln["ledger"]]
+            lid, grp, billwise, *_ = ledgers[ln["ledger"]]
             sign = 1 if ln["side"] == "Dr" else -1
             foreign = ln["currency"] != base
             total = base_amount(ln)
@@ -250,9 +465,18 @@ def vouchers(vid=None):
             if vtype.value in ("Sales", "Purchase"):
                 stock = [(stock_ids[it["item"]], -it["qty"] if vtype.value == "Sales" else it["qty"], it["rate"] or 0)
                          for it in items if it["item"] and it["qty"]]
+            info = None
+            if co["gstin"] and g["on"] and vtype.value in ("Sales", "Purchase"):
+                if not g["rows"]:
+                    return ui.notify("Press Calculate GST, or turn off Record GST for this voucher", type="negative")
+                try:
+                    info = gst_info()
+                except ValueError as e:
+                    return ui.notify(str(e), type="negative")
             try:
                 new_id, _ = post_voucher(date.value, vtype.value, narration.value, [to_line(l) for l in used], stock,
-                                         voucher_id=vid, series_id=series.value, pdc=pdc.value and vtype.value in PDC_TYPES)
+                                         voucher_id=vid, series_id=series.value, pdc=pdc.value and vtype.value in PDC_TYPES,
+                                         gst_info=info, taxes=taxes)
             except ValueError as e:
                 return ui.notify(str(e), type="negative")
             label = q("SELECT type||' '||ref FROM vouchers WHERE id=?", new_id)[0][0]

@@ -1,9 +1,11 @@
 from nicegui import ui
 
-from ... import accounting as acc
+from ... import accounting as acc, gst
 from ...db import VOUCHER_TYPES
 from ..components import header
 from ..router import navigate, page
+
+STATE_OPTIONS = {code: f"{code} {name}" for code, name in gst.STATES.items()}
 
 
 def attempt(action, message):
@@ -18,7 +20,28 @@ def attempt(action, message):
 
 @page("Settings", "tune")
 def settings():
-    header("Settings", "Period lock, voucher numbering and currencies")
+    header("Settings", "Business details, period lock, voucher numbering and currencies")
+
+    with ui.card().classes("k-card w-full gap-3"):
+        ui.label("Business and GST").classes("text-lg font-bold")
+        ui.label("Used on GST returns, e-invoices, e-way bills and TDS challans. The state comes from the GSTIN.") \
+            .classes("k-muted text-sm")
+        co = gst.company()
+        with ui.row().classes("items-end gap-3"):
+            legal = ui.input("Legal name", value=co["name"]).props("outlined dense").classes("w-64")
+            trade = ui.input("Trade name", value=co["trade_name"]).props("outlined dense").classes("w-56")
+            gstin = ui.input("GSTIN", value=co["gstin"]).props("outlined dense").classes("w-48")
+            state = ui.select(STATE_OPTIONS, value=co["state"] or None, label="State", with_input=True) \
+                .props("outlined dense").classes("w-56")
+            tan = ui.input("TAN", value=co["tan"]).props("outlined dense").classes("w-36")
+        with ui.row().classes("items-end gap-3"):
+            address = ui.input("Address", value=co["address"]).props("outlined dense").classes("w-96")
+            city = ui.input("City", value=co["city"]).props("outlined dense").classes("w-40")
+            pin = ui.input("PIN", value=co["pin"]).props("outlined dense").classes("w-28")
+            einv = ui.switch("E-invoicing applies", value=co["einvoicing"])
+            ui.button("Save", icon="check", on_click=lambda: attempt(lambda: gst.save_company(
+                legal.value, trade.value, gstin.value, state.value, address.value, city.value, pin.value, tan.value, einv.value),
+                "Business details saved")).props("unelevated no-caps rounded")
 
     with ui.card().classes("k-card w-full gap-3"):
         ui.label("Period lock").classes("text-lg font-bold")

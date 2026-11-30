@@ -3,11 +3,14 @@ import re
 import sqlite3
 from dataclasses import dataclass, field, replace
 
-from .db import GROUPS, VOUCHER_TYPES, conn, q, run, set_setting, setting
+from . import gst
+from .db import GROUPS, VOUCHER_TYPES, conn, ensure_ledger, q, run, set_setting, setting
 from .inventory import position, valuation
 
 CASH_BANK = ("Cash-in-Hand", "Bank Accounts")
 PDC_TYPES = ("Payment", "Receipt", "Contra")
+TAX_PAYABLE = {"TDS": "TDS Payable", "TCS": "TCS Payable"}
+DEDUCTEE_TYPES = ("Individual/HUF", "Company", "Firm/LLP", "Others")
 
 
 @dataclass
@@ -21,6 +24,19 @@ class Line:
     instrument: str | None = None
     costs: list = field(default_factory=list)  # [(cost_centre_id, amount)]
     bills: list = field(default_factory=list)  # [("new" | "agst", ref, due_date, amount)]
+
+
+@dataclass
+class Deduction:
+    """TDS or TCS on a voucher, for a party ledger or (salary) an employee."""
+    kind: str
+    section: str
+    base: float
+    rate: float
+    taxable: float
+    amount: float
+    party: int | None = None
+    employee: int | None = None
 
 
 def money(x):
@@ -95,14 +111,8 @@ def trading(since=None, upto=None):
     return s
 
 
-def ensure_ledger(name, grp):
-    conn.execute("INSERT OR IGNORE INTO ledgers(name,grp) VALUES(?,?)", (name, grp))
-    conn.commit()
-    return q("SELECT id FROM ledgers WHERE name=?", name)[0][0]
-
-
-def create_ledger(name, grp, opening=0, currency=None, billwise=False, credit_days=0):
-    """`opening` is signed (debit positive) and in the ledger's own currency."""
+def create_ledger(name, grp, opening=0, currency=None, billwise=False, credit_days=0, **details):
+    """`opening` is signed (debit positive) and in the ledger's own currency. `details` are GST, TDS and address fields."""
     name = (name or "").strip()
     if not name:
         raise ValueError("Enter a ledger name")
@@ -116,11 +126,68 @@ def create_ledger(name, grp, opening=0, currency=None, billwise=False, credit_da
         if not rate:
             raise ValueError("Add that currency in Settings first")
         opening_fc, opening = opening, round(opening * rate[0][0], 2)
+    d = _details(grp, **details)
     try:
-        return run("INSERT INTO ledgers(name,grp,opening,currency,opening_fc,billwise,credit_days) VALUES(?,?,?,?,?,?,?)",
-                   name, grp, opening, currency, opening_fc, int(bool(billwise)), max(int(credit_days or 0), 0)).lastrowid
+        return run(f"INSERT INTO ledgers(name,grp,opening,currency,opening_fc,billwise,credit_days,{','.join(d)}) "
+                   f"VALUES(?,?,?,?,?,?,?{',?' * len(d)})", name, grp, opening, currency, opening_fc, int(bool(billwise)),
+                   max(int(credit_days or 0), 0), *d.values()).lastrowid
     except sqlite3.IntegrityError:
         raise ValueError("A ledger with that name already exists") from None
+
+
+def update_ledger(ledger_id, name, billwise=False, credit_days=0, **details):
+    """Change a ledger's name, bill-by-bill settings and GST, TDS and address details."""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("Enter a ledger name")
+    grp = q("SELECT grp FROM ledgers WHERE id=?", ledger_id)[0][0]
+    d = _details(grp, **details)
+    if not billwise and q("SELECT 1 FROM bill_allocs a JOIN entries e ON e.id=a.entry_id WHERE e.ledger_id=?", ledger_id):
+        raise ValueError("This ledger has bills, so bill-by-bill tracking must stay on")
+    try:
+        run(f"UPDATE ledgers SET name=?,billwise=?,credit_days=?,{','.join(f'{k}=?' for k in d)} WHERE id=?",
+            name, int(bool(billwise)), max(int(credit_days or 0), 0), *d.values(), ledger_id)
+    except sqlite3.IntegrityError:
+        raise ValueError("A ledger with that name already exists") from None
+
+
+def ledger_details(ledger_id):
+    keys = ("name", "grp", "billwise", "credit_days", "gstin", "state", "gst_type", "pan", "deductee", "hsn", "gst_rate",
+            "tax_section", "address", "city", "pin")
+    return dict(zip(keys, q(f"SELECT {','.join(keys)} FROM ledgers WHERE id=?", ledger_id)[0]))
+
+
+def _details(grp, gstin=None, state=None, gst_type=None, pan=None, deductee=None, hsn=None, gst_rate=None,
+             tax_section=None, address=None, city=None, pin=None):
+    gstin = gst.clean_gstin(gstin)
+    state = gstin[:2] if gstin else (state or None)
+    if state and state not in gst.STATES:
+        raise ValueError("Choose a state")
+    gst_type = gst_type or ("Regular" if gstin else None)
+    if gst_type and gst_type not in gst.REG_TYPES:
+        raise ValueError("Choose a GST registration type")
+    if gstin and gst_type in ("Unregistered", "Consumer"):
+        raise ValueError("A party with a GSTIN is registered")
+    pan = (pan or "").strip().upper() or (gstin[2:12] if gstin else None)
+    if pan and not re.fullmatch(r"[A-Z]{5}\d{4}[A-Z]", pan):
+        raise ValueError("A PAN has 5 letters, 4 digits and a letter")
+    if deductee and deductee not in DEDUCTEE_TYPES:
+        raise ValueError("Choose a deductee type")
+    hsn = (hsn or "").strip() or None
+    if hsn and not gst.hsn_ok(hsn):
+        raise ValueError("HSN/SAC codes have 4 to 8 digits")
+    if gst_rate is not None and gst_rate not in gst.RATES:
+        raise ValueError(f"{gst_rate}% is not a GST rate")
+    if (hsn or gst_rate is not None or tax_section) and GROUPS[grp] not in ("I", "E"):
+        raise ValueError("HSN, GST rate and TDS/TCS section apply to income and expense ledgers")
+    if tax_section and not q("SELECT 1 FROM tax_sections WHERE code=?", tax_section):
+        raise ValueError("Choose a TDS or TCS section")
+    pin = (pin or "").strip() or None
+    if pin and not re.fullmatch(r"[1-9]\d{5}", pin):
+        raise ValueError("PIN codes have 6 digits")
+    return {"gstin": gstin, "state": state, "gst_type": gst_type, "pan": pan, "deductee": deductee, "hsn": hsn,
+            "gst_rate": gst_rate, "tax_section": tax_section or None, "address": (address or "").strip() or None,
+            "city": (city or "").strip() or None, "pin": pin}
 
 
 # ---------------------------------------------------------------- period lock
@@ -236,10 +303,11 @@ def revalue(ledger_id, rate, date):
 
 # ---------------------------------------------------------------- vouchers
 
-def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, series_id=None, pdc=False):
+def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, series_id=None, pdc=False, gst_info=None, taxes=()):
     """Create a voucher, or replace voucher `voucher_id` in place, keeping its number within the same series.
 
-    lines: Line objects or (ledger_id, signed_amount) tuples; stock: [(item_id, signed_qty, rate)].
+    lines: Line objects or (ledger_id, signed_amount) tuples; stock: [(item_id, signed_qty, rate)];
+    gst_info: a gst.GstInfo for sales and purchases; taxes: Deduction objects for TDS and TCS.
     """
     lines = [l if isinstance(l, Line) else Line(*l) for l in lines]
     for i, l in enumerate(lines):
@@ -280,8 +348,7 @@ def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, serie
             raise ValueError("That voucher no longer exists")
         old = old[0]
         check_open(old[0])
-        if q("SELECT 1 FROM payroll_runs WHERE voucher_id=?1 OR paid_voucher_id=?1", voucher_id):
-            raise ValueError("Payroll vouchers can't be edited. Delete the payroll run and post it again.")
+        _check_editable(voucher_id, editing=True)
     sid = series_id or (old[2] if old and old[1] == vtype else q("SELECT MIN(id) FROM series WHERE vtype=?", vtype)[0][0])
     srow = q("SELECT vtype,prefix,suffix,width,first_no FROM series WHERE id=?", sid)
     if not srow or srow[0][0] != vtype:
@@ -303,6 +370,8 @@ def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, serie
                 raise ValueError(f"Bill {bref} is used twice in this voucher")
             new_refs.add((l.ledger, bref))
     _check_stock(stock, voucher_id)
+    gst_rows = gst.check(vtype, ref, lines, gst_info, voucher_id) if gst_info else None
+    taxes = _check_taxes(lines, taxes)
 
     try:
         cleared = {}
@@ -328,6 +397,17 @@ def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, serie
                              [(eid, *b) for b in l.bills])
         for item, qty, rate in stock:
             conn.execute("INSERT INTO stock_moves(item_id,date,qty,rate,voucher_id) VALUES(?,?,?,?,?)", (item, date, qty, rate, vid))
+        if gst_rows:
+            rows, inter, gstin = gst_rows
+            conn.execute("""INSERT INTO gst_docs(voucher_id,party_id,party_gstin,pos,inter,reverse_charge,supplier_ref,supplier_date)
+                            VALUES(?,?,?,?,?,?,?,?)""", (vid, gst_info.party, gstin, gst_info.pos, int(inter),
+                                                       int(gst_info.reverse_charge), (gst_info.supplier_ref or "").strip() or None,
+                                                       gst_info.supplier_date or None))
+            conn.executemany("INSERT INTO gst_lines(voucher_id,hsn,description,uqc,qty,taxable,rate,igst,cgst,sgst) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                             [(vid, *r) for r in rows])
+        conn.executemany("""INSERT INTO tds_entries(voucher_id,kind,section,party_id,employee_id,base,taxable,rate,amount)
+                            VALUES(?,?,?,?,?,?,?,?,?)""",
+                         [(vid, t.kind, t.section, t.party, t.employee, t.base, t.taxable, t.rate, t.amount) for t in taxes])
         conn.commit()
     except Exception:
         conn.rollback()
@@ -371,6 +451,38 @@ def _check_line(l, info, date, label, vid):
     return replace(l, bills=bills)
 
 
+def _check_taxes(lines, taxes):
+    """Each kind of deduction must match the voucher's credit to its payable ledger."""
+    taxes = [t if isinstance(t, Deduction) else Deduction(*t) for t in taxes]
+    ledgers = {l.ledger for l in lines}
+    for t in taxes:
+        sec = q("SELECT kind FROM tax_sections WHERE code=?", t.section)
+        if not sec or sec[0][0] != t.kind:
+            raise ValueError(f"{t.section} is not a {t.kind} section")
+        if t.amount < 0 or t.base < 0:
+            raise ValueError("TDS and TCS amounts can't be negative")
+        if not (t.party in ledgers or t.employee):
+            raise ValueError("The deductee must be one of the voucher's ledgers")
+    for kind, name in TAX_PAYABLE.items():
+        if any(t.kind == kind for t in taxes):
+            total = round(sum(t.amount for t in taxes if t.kind == kind), 2)
+            lid = ensure_ledger(name, "Duties & Taxes")
+            if round(-sum(l.amount for l in lines if l.ledger == lid), 2) != total:
+                raise ValueError(f"{name} should be {money(total)} Cr for the {kind} worked out")
+    return taxes
+
+
+def _check_editable(vid, editing):
+    if editing and q("SELECT 1 FROM payroll_runs WHERE voucher_id=?1 OR paid_voucher_id=?1", vid):
+        raise ValueError("Payroll vouchers can't be edited. Delete the payroll run and post it again.")
+    if editing and q("SELECT 1 FROM challans WHERE voucher_id=?", vid):
+        raise ValueError("Challan payments can't be edited. Delete the challan and record it again.")
+    if q("SELECT 1 FROM einvoices WHERE voucher_id=? AND irn IS NOT NULL", vid):
+        raise ValueError("This invoice has an IRN. Cancel the e-invoice on the portal and clear the IRN first.")
+    if q("SELECT 1 FROM tds_entries WHERE voucher_id=? AND challan_id IS NOT NULL", vid):
+        raise ValueError("Tax deducted on this voucher is already paid by a challan. Delete the challan first.")
+
+
 def _check_stock(stock, vid):
     """No item may go below zero once this voucher's moves replace its old ones."""
     change = {}
@@ -392,6 +504,8 @@ def _delete_lines(vid):
     conn.execute("DELETE FROM bill_allocs WHERE entry_id IN (SELECT id FROM entries WHERE voucher_id=?)", (vid,))
     conn.execute("DELETE FROM entries WHERE voucher_id=?", (vid,))
     conn.execute("DELETE FROM stock_moves WHERE voucher_id=?", (vid,))
+    for table in ("gst_docs", "gst_lines", "tds_entries"):
+        conn.execute(f"DELETE FROM {table} WHERE voucher_id=?", (vid,))
 
 
 def delete_voucher(vid):
@@ -401,9 +515,13 @@ def delete_voucher(vid):
         for (date,) in q("SELECT date FROM vouchers WHERE id=?", v):
             check_open(date)
         _check_stock((), v)
+        _check_editable(v, editing=False)
     try:
         for v in vids:
             _delete_lines(v)
+            conn.execute("DELETE FROM einvoices WHERE voucher_id=?", (v,))
+            conn.execute("UPDATE tds_entries SET challan_id=NULL WHERE challan_id IN (SELECT id FROM challans WHERE voucher_id=?)", (v,))
+            conn.execute("DELETE FROM challans WHERE voucher_id=?", (v,))
             conn.execute("DELETE FROM payroll_runs WHERE voucher_id=?", (v,))
             conn.execute("UPDATE payroll_runs SET paid_voucher_id=NULL WHERE paid_voucher_id=?", (v,))
             conn.execute("DELETE FROM vouchers WHERE id=?", (v,))
@@ -425,5 +543,7 @@ def load_voucher(vid):
              for eid, lid, amt, cur, fc, rate, inst in
              q("SELECT id,ledger_id,amount,currency,fc_amount,rate,instrument FROM entries WHERE voucher_id=? ORDER BY id", vid)]
     stock = q("SELECT item_id,qty,rate FROM stock_moves WHERE voucher_id=? ORDER BY id", vid)
+    taxes = [Deduction(*r) for r in q("""SELECT kind,section,base,rate,taxable,amount,party_id,employee_id FROM tds_entries
+                                         WHERE voucher_id=? ORDER BY id""", vid)]
     return {"date": date, "type": vtype, "series_id": sid, "narration": narration or "", "pdc": bool(pdc),
-            "ref": ref, "lines": lines, "stock": stock}
+            "ref": ref, "lines": lines, "stock": stock, "gst": gst.load(vid), "taxes": taxes}

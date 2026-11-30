@@ -12,6 +12,7 @@ Built with Python, NiceGUI and SQLite.
 - **Bank** with reconciliation against your statement and post-dated cheques.
 - **Track stock** with quantities, average rates and value, linked to sales and purchases, with cost of goods sold and margin.
 - **Analyse by cost centre** and compare actuals with budgets.
+- **Handle Indian GST and TDS/TCS**: GST on sales and purchases with HSN codes, GSTR-1 and GSTR-3B JSON, e-invoice and e-way bill JSON, GSTR-2B input tax credit matching, and TDS/TCS by section with limits, challans and interest.
 - **Run payroll** by calculating monthly salaries with PF and TDS, posting them to the books and recording payment.
 - **See reports**: trial balance, trading and profit and loss, and balance sheet for any period, plus a dashboard of cash, receivables, payables and profit.
 
