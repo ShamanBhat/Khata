@@ -4,6 +4,7 @@ from ... import accounting as acc, gst
 from ...db import VOUCHER_TYPES
 from ..components import header
 from ..router import navigate, page
+from ..theme import chip
 
 STATE_OPTIONS = {code: f"{code} {name}" for code, name in gst.STATES.items()}
 
@@ -68,7 +69,7 @@ def settings():
         for vtype in VOUCHER_TYPES:
             for sid, name, prefix, suffix, width, _, nxt in acc.series_for(vtype):
                 with ui.row().classes("k-row w-full items-center no-wrap gap-4"):
-                    ui.label(vtype).classes(f"k-chip k-{vtype} w-24 text-center")
+                    ui.label(vtype).classes(f"{chip(vtype)} w-28 text-center")
                     ui.label(name).classes("w-40 font-semibold")
                     ui.label(f"Next number {acc.format_ref(prefix, nxt, width, suffix)}").classes("grow k-muted num")
                     ui.button(icon="delete_outline", on_click=lambda s=sid: attempt(lambda: acc.delete_series(s), "Series deleted")) \

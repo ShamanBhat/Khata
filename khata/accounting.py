@@ -3,9 +3,10 @@ import re
 import sqlite3
 from dataclasses import dataclass, field, replace
 
-from . import gst
-from .db import GROUPS, VOUCHER_TYPES, conn, ensure_ledger, q, run, set_setting, setting
-from .inventory import position, valuation
+from . import gst, inventory
+from .db import (ACCOUNTING_TYPES, GROUPS, ORDER_TYPES, VOUCHER_TYPES, check_open, conn, ensure_ledger, lock_date, q, run,
+                 set_setting, setting)
+from .inventory import Move, valuation
 
 CASH_BANK = ("Cash-in-Hand", "Bank Accounts")
 PDC_TYPES = ("Payment", "Receipt", "Contra")
@@ -153,12 +154,12 @@ def update_ledger(ledger_id, name, billwise=False, credit_days=0, **details):
 
 def ledger_details(ledger_id):
     keys = ("name", "grp", "billwise", "credit_days", "gstin", "state", "gst_type", "pan", "deductee", "hsn", "gst_rate",
-            "tax_section", "address", "city", "pin")
+            "tax_section", "address", "city", "pin", "price_list_id")
     return dict(zip(keys, q(f"SELECT {','.join(keys)} FROM ledgers WHERE id=?", ledger_id)[0]))
 
 
 def _details(grp, gstin=None, state=None, gst_type=None, pan=None, deductee=None, hsn=None, gst_rate=None,
-             tax_section=None, address=None, city=None, pin=None):
+             tax_section=None, address=None, city=None, pin=None, price_list_id=None):
     gstin = gst.clean_gstin(gstin)
     state = gstin[:2] if gstin else (state or None)
     if state and state not in gst.STATES:
@@ -185,25 +186,17 @@ def _details(grp, gstin=None, state=None, gst_type=None, pan=None, deductee=None
     pin = (pin or "").strip() or None
     if pin and not re.fullmatch(r"[1-9]\d{5}", pin):
         raise ValueError("PIN codes have 6 digits")
+    if price_list_id and not q("SELECT 1 FROM price_lists WHERE id=?", price_list_id):
+        raise ValueError("Choose a price list")
     return {"gstin": gstin, "state": state, "gst_type": gst_type, "pan": pan, "deductee": deductee, "hsn": hsn,
             "gst_rate": gst_rate, "tax_section": tax_section or None, "address": (address or "").strip() or None,
-            "city": (city or "").strip() or None, "pin": pin}
+            "city": (city or "").strip() or None, "pin": pin, "price_list_id": price_list_id or None}
 
 
 # ---------------------------------------------------------------- period lock
 
-def lock_date():
-    return setting("lock_date")
-
-
 def set_lock_date(date):
     set_setting("lock_date", iso(date) if date else None)
-
-
-def check_open(date):
-    lock = lock_date()
-    if lock and date <= lock:
-        raise ValueError(f"Books are locked up to {lock}")
 
 
 # ---------------------------------------------------------------- number series
@@ -303,29 +296,36 @@ def revalue(ledger_id, rate, date):
 
 # ---------------------------------------------------------------- vouchers
 
-def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, series_id=None, pdc=False, gst_info=None, taxes=()):
+def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, series_id=None, pdc=False, gst_info=None, taxes=(),
+                 party=None, source=None, order_lines=()):
     """Create a voucher, or replace voucher `voucher_id` in place, keeping its number within the same series.
 
-    lines: Line objects or (ledger_id, signed_amount) tuples; stock: [(item_id, signed_qty, rate)];
-    gst_info: a gst.GstInfo for sales and purchases; taxes: Deduction objects for TDS and TCS.
+    lines: Line objects or (ledger_id, signed_amount) tuples; stock: inventory.Move objects or (item_id, signed_qty, rate);
+    gst_info: a gst.GstInfo for sales and purchases; taxes: Deduction objects for TDS and TCS;
+    party: the customer or supplier of an order or delivery note; source: the delivery note a sales invoice bills;
+    order_lines: [(line id or None, item_id, qty, rate, discount, due_date)] for orders.
     """
+    if vtype not in VOUCHER_TYPES:
+        raise ValueError("Choose a voucher type")
     lines = [l if isinstance(l, Line) else Line(*l) for l in lines]
     for i, l in enumerate(lines):
         if l.currency:
             if not l.fc or not l.rate or l.rate <= 0:
                 raise ValueError("Foreign currency lines need an amount and an exchange rate")
             lines[i] = replace(l, amount=round(l.fc * l.rate, 2))
-    if len(lines) < 2:
-        raise ValueError("A voucher needs at least two lines")
-    if any(not round(l.amount, 2) for l in lines):
-        raise ValueError("Every line needs an amount")
-    if round(sum(l.amount for l in lines), 2) != 0:
-        raise ValueError("Debits and credits do not match")
+    if vtype in ACCOUNTING_TYPES:
+        if len(lines) < 2:
+            raise ValueError("A voucher needs at least two lines")
+        if any(not round(l.amount, 2) for l in lines):
+            raise ValueError("Every line needs an amount")
+        if round(sum(l.amount for l in lines), 2) != 0:
+            raise ValueError("Debits and credits do not match")
+    elif lines:
+        raise ValueError(f"{vtype} vouchers have no ledger lines")
     date = iso(date)
-    if vtype not in VOUCHER_TYPES:
-        raise ValueError("Choose a voucher type")
     ids = {l.ledger for l in lines}
-    info = {r[0]: r[1:] for r in q(f"SELECT id,grp,billwise,credit_days FROM ledgers WHERE id IN ({','.join('?' * len(ids))})", *ids)}
+    info = {r[0]: r[1:] for r in q(f"SELECT id,grp,billwise,credit_days FROM ledgers WHERE id IN ({','.join('?' * len(ids))})", *ids)} \
+        if ids else {}
     if len(info) < len(ids):
         raise ValueError("Choose a ledger for every line")
     cash_bank = [info[l.ledger][0] in CASH_BANK for l in lines]
@@ -337,8 +337,6 @@ def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, serie
         raise ValueError("Only payments, receipts and contras can be post-dated")
     if pdc and date <= today():
         raise ValueError("A post-dated voucher needs a future date")
-    if stock and vtype not in ("Sales", "Purchase"):
-        raise ValueError("Only sales and purchases can move stock")
     check_open(date)
 
     old = None
@@ -369,7 +367,9 @@ def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, serie
             if (l.ledger, bref) in new_refs:
                 raise ValueError(f"Bill {bref} is used twice in this voucher")
             new_refs.add((l.ledger, bref))
-    _check_stock(stock, voucher_id)
+    moves = inventory.check_moves(stock, voucher_id, vtype, date)
+    _check_party(vtype, party, source, voucher_id, moves)
+    order_rows, removed = _check_order_lines(vtype, order_lines, voucher_id)
     gst_rows = gst.check(vtype, ref, lines, gst_info, voucher_id) if gst_info else None
     taxes = _check_taxes(lines, taxes)
 
@@ -380,12 +380,12 @@ def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, serie
                                          voucher_id, date):
                 cleared[(lid, round(amt, 2))] = bank_date
             _delete_lines(voucher_id)
-            conn.execute("UPDATE vouchers SET date=?,type=?,series_id=?,number=?,ref=?,narration=?,pdc=? WHERE id=?",
-                         (date, vtype, sid, num, ref, narration, int(pdc), voucher_id))
+            conn.execute("UPDATE vouchers SET date=?,type=?,series_id=?,number=?,ref=?,narration=?,pdc=?,party_id=?,source_id=? WHERE id=?",
+                         (date, vtype, sid, num, ref, narration, int(pdc), party, source, voucher_id))
             vid = voucher_id
         else:
-            vid = conn.execute("INSERT INTO vouchers(date,type,series_id,number,ref,narration,pdc) VALUES(?,?,?,?,?,?,?)",
-                               (date, vtype, sid, num, ref, narration, int(pdc))).lastrowid
+            vid = conn.execute("""INSERT INTO vouchers(date,type,series_id,number,ref,narration,pdc,party_id,source_id)
+                                  VALUES(?,?,?,?,?,?,?,?,?)""", (date, vtype, sid, num, ref, narration, int(pdc), party, source)).lastrowid
         for l in lines:
             eid = conn.execute(
                 "INSERT INTO entries(voucher_id,ledger_id,amount,currency,fc_amount,rate,instrument,bank_date) VALUES(?,?,?,?,?,?,?,?)",
@@ -395,8 +395,15 @@ def post_voucher(date, vtype, narration, lines, stock=(), voucher_id=None, serie
                              [(eid, cc, amt) for cc, amt in l.costs])
             conn.executemany("INSERT INTO bill_allocs(entry_id,kind,ref,due_date,amount) VALUES(?,?,?,?,?)",
                              [(eid, *b) for b in l.bills])
-        for item, qty, rate in stock:
-            conn.execute("INSERT INTO stock_moves(item_id,date,qty,rate,voucher_id) VALUES(?,?,?,?,?)", (item, date, qty, rate, vid))
+        inventory.write_moves(moves, vid, date)
+        for line_id, item_id, qty, rate, discount, due in order_rows:
+            if line_id:
+                conn.execute("UPDATE order_lines SET item_id=?,qty=?,rate=?,discount=?,due_date=? WHERE id=?",
+                             (item_id, qty, rate, discount, due, line_id))
+            else:
+                conn.execute("INSERT INTO order_lines(voucher_id,item_id,qty,rate,discount,due_date) VALUES(?,?,?,?,?,?)",
+                             (vid, item_id, qty, rate, discount, due))
+        conn.executemany("DELETE FROM order_lines WHERE id=?", [(i,) for i in removed])
         if gst_rows:
             rows, inter, gstin = gst_rows
             conn.execute("""INSERT INTO gst_docs(voucher_id,party_id,party_gstin,pos,inter,reverse_charge,supplier_ref,supplier_date)
@@ -481,22 +488,59 @@ def _check_editable(vid, editing):
         raise ValueError("This invoice has an IRN. Cancel the e-invoice on the portal and clear the IRN first.")
     if q("SELECT 1 FROM tds_entries WHERE voucher_id=? AND challan_id IS NOT NULL", vid):
         raise ValueError("Tax deducted on this voucher is already paid by a challan. Delete the challan first.")
+    invoice = q("SELECT type||' '||ref FROM vouchers WHERE source_id=?", vid)
+    if invoice:
+        raise ValueError(f"This delivery note is billed by {invoice[0][0]}. Delete that invoice first.")
+    if not editing and q("SELECT 1 FROM stock_moves m JOIN order_lines ol ON ol.id=m.order_line_id WHERE ol.voucher_id=?", vid):
+        raise ValueError("Deliveries or invoices are linked to this order. Delete them first.")
 
 
-def _check_stock(stock, vid):
-    """No item may go below zero once this voucher's moves replace its old ones."""
-    change = {}
-    for item, qty, _ in stock:
-        if not q("SELECT 1 FROM stock_items WHERE id=?", item):
+def _check_party(vtype, party, source, vid, moves):
+    if vtype in (*ORDER_TYPES, "Delivery Note"):
+        grp = q("SELECT grp FROM ledgers WHERE id=?", party) if party else None
+        if not grp or GROUPS[grp[0][0]] not in ("A", "L"):
+            raise ValueError("Choose the customer or supplier")
+    if source:
+        if vtype != "Sales":
+            raise ValueError("Only a sales invoice can bill a delivery note")
+        if q("SELECT type FROM vouchers WHERE id=?", source) != [("Delivery Note",)]:
+            raise ValueError("That delivery note no longer exists")
+        if q("SELECT 1 FROM vouchers WHERE source_id=? AND id IS NOT ?", source, vid):
+            raise ValueError("That delivery note is already billed")
+        if moves:
+            raise ValueError("The stock went out with the delivery note, so leave stock items off the invoice")
+
+
+def _check_order_lines(vtype, rows, vid):
+    """Normalised order lines and the ids of removed ones. Lines already delivered keep their item and at least the
+    delivered quantity."""
+    if vtype not in ORDER_TYPES:
+        if rows:
+            raise ValueError("Only orders have order lines")
+        return [], []
+    if not rows:
+        raise ValueError("Add at least one item to the order")
+    existing = dict(q("SELECT id,item_id FROM order_lines WHERE voucher_id=?", vid)) if vid else {}
+    out = []
+    for line_id, item_id, qty, rate, discount, due in rows:
+        if not q("SELECT 1 FROM stock_items WHERE id=?", item_id):
             raise ValueError("Choose a stock item")
-        change[item] = change.get(item, 0) + qty
-    for (item,) in q("SELECT DISTINCT item_id FROM stock_moves WHERE voucher_id=?", vid) if vid else []:
-        change.setdefault(item, 0)
-    for item, delta in change.items():
-        left = position(item, exclude_voucher=vid)[0] + delta
-        if left < -1e-9:
-            name, unit = q("SELECT name,unit FROM stock_items WHERE id=?", item)[0]
-            raise ValueError(f"Not enough {name} in stock: this would leave {left:g} {unit}")
+        if not qty or qty <= 0:
+            raise ValueError("Order quantities must be above zero")
+        if (rate or 0) < 0 or not 0 <= (discount or 0) < 100:
+            raise ValueError("Check the rates and discounts")
+        if line_id and line_id not in existing:
+            raise ValueError("That order line no longer exists")
+        done = inventory.fulfilled(line_id) if line_id else 0
+        if done and existing[line_id] != item_id:
+            raise ValueError("A line that has been delivered can't change its item")
+        if qty < done - 1e-9:
+            raise ValueError(f"{done:g} of this line is already delivered or received")
+        out.append((line_id, item_id, qty, rate or 0, discount or 0, iso(due, "Enter a valid due date") if due else None))
+    removed = set(existing) - {r[0] for r in out if r[0]}
+    if any(inventory.fulfilled(i) for i in removed):
+        raise ValueError("A line that has been delivered can't be removed")
+    return out, removed
 
 
 def _delete_lines(vid):
@@ -514,11 +558,12 @@ def delete_voucher(vid):
     for v in vids:
         for (date,) in q("SELECT date FROM vouchers WHERE id=?", v):
             check_open(date)
-        _check_stock((), v)
+        inventory.check_levels([], v)
         _check_editable(v, editing=False)
     try:
         for v in vids:
             _delete_lines(v)
+            conn.execute("DELETE FROM order_lines WHERE voucher_id=?", (v,))
             conn.execute("DELETE FROM einvoices WHERE voucher_id=?", (v,))
             conn.execute("UPDATE tds_entries SET challan_id=NULL WHERE challan_id IN (SELECT id FROM challans WHERE voucher_id=?)", (v,))
             conn.execute("DELETE FROM challans WHERE voucher_id=?", (v,))
@@ -532,18 +577,22 @@ def delete_voucher(vid):
 
 
 def load_voucher(vid):
-    """Everything needed to edit a voucher: header fields, Line objects and stock moves."""
-    row = q("SELECT date,type,series_id,narration,pdc,ref FROM vouchers WHERE id=?", vid)
+    """Everything needed to edit a voucher: header fields, Line objects, stock Moves, GST, deductions and order lines."""
+    row = q("SELECT date,type,series_id,narration,pdc,ref,party_id,source_id FROM vouchers WHERE id=?", vid)
     if not row:
         raise ValueError("That voucher no longer exists")
-    date, vtype, sid, narration, pdc, ref = row[0]
+    date, vtype, sid, narration, pdc, ref, party, source = row[0]
     lines = [Line(lid, amt, cur, fc, rate, inst,
                   [tuple(r) for r in q("SELECT cost_centre_id,amount FROM cost_allocs WHERE entry_id=? ORDER BY id", eid)],
                   [tuple(r) for r in q("SELECT kind,ref,due_date,amount FROM bill_allocs WHERE entry_id=? ORDER BY id", eid)])
              for eid, lid, amt, cur, fc, rate, inst in
              q("SELECT id,ledger_id,amount,currency,fc_amount,rate,instrument FROM entries WHERE voucher_id=? ORDER BY id", vid)]
-    stock = q("SELECT item_id,qty,rate FROM stock_moves WHERE voucher_id=? ORDER BY id", vid)
+    stock = [Move(*r) for r in q("""SELECT m.item_id,m.qty,m.rate,m.godown_id,b.name,NULL,m.discount,m.order_line_id
+                                     FROM stock_moves m LEFT JOIN batches b ON b.id=m.batch_id
+                                     WHERE m.voucher_id=? ORDER BY m.id""", vid)]
     taxes = [Deduction(*r) for r in q("""SELECT kind,section,base,rate,taxable,amount,party_id,employee_id FROM tds_entries
                                          WHERE voucher_id=? ORDER BY id""", vid)]
+    order_lines = q("SELECT id,item_id,qty,rate,discount,due_date FROM order_lines WHERE voucher_id=? ORDER BY id", vid)
     return {"date": date, "type": vtype, "series_id": sid, "narration": narration or "", "pdc": bool(pdc),
-            "ref": ref, "lines": lines, "stock": stock, "gst": gst.load(vid), "taxes": taxes}
+            "ref": ref, "lines": lines, "stock": stock, "gst": gst.load(vid), "taxes": taxes, "party": party,
+            "source": source, "order_lines": order_lines}

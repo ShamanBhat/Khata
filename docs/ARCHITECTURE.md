@@ -18,11 +18,15 @@ flowchart TD
     pages --> costing[costing.py]
     pages --> gst[gst.py]
     pages --> tds[tds.py]
+    pages --> production[production.py]
+    pages --> orders[orders.py]
     salary --> accounting
     banking --> accounting
     bills --> accounting
     costing --> accounting
     tds --> accounting
+    production --> accounting
+    orders --> accounting
     accounting --> gst
     accounting --> inventory
     inventory --> gst
@@ -32,7 +36,7 @@ flowchart TD
     salary --> db
 ```
 
-The domain modules (`accounting`, `inventory`, `salary`, `banking`, `bills`, `costing`, `gst`, `tds`) do not import anything from `ui/`, so they can be tested without NiceGUI. `gst` imports only `db`, because `accounting` uses it to validate vouchers.
+The domain modules (`accounting`, `inventory`, `salary`, `banking`, `bills`, `costing`, `gst`, `tds`, `production`, `orders`) do not import anything from `ui/`, so they can be tested without NiceGUI. `gst` and `inventory` import only `db` (and `inventory` imports `gst`), because `accounting` uses them to validate vouchers.
 
 ## Layout
 
@@ -41,7 +45,9 @@ khata/__main__.py        python -m khata
 khata/app.py             page setup and server start
 khata/db.py              schema, migrations, seed data, query and settings helpers
 khata/accounting.py      vouchers, balances, trading and P&L, series, period lock, currencies
-khata/inventory.py       stock position, valuation and cost of sales
+khata/inventory.py       items, godowns, batches, stock checks, FIFO/LIFO/average valuation, reorder, price lists
+khata/production.py      bills of materials, manufacturing and godown transfers
+khata/orders.py          sales and purchase orders, delivery notes and what is still pending
 khata/salary.py          salary calculation and postings
 khata/banking.py         bank reconciliation and post-dated cheques
 khata/bills.py           open bills and outstanding ageing
@@ -51,6 +57,8 @@ khata/tds.py             TDS/TCS sections, deduction limits, register, challans 
 khata/ui/theme.py        fonts, colors, CSS
 khata/ui/router.py       page registry and navigation
 khata/ui/components.py   shared widgets
+khata/ui/stockrows.py    editable stock item rows (item, godown, batch, quantity, rate, discount)
+khata/ui/stock_tabs.py   the Godowns, Batches, Manufacturing, Reorder and Price lists tabs of the Stock page
 khata/ui/shell.py        sidebar and layout
 khata/ui/pages/          one file per screen
 tests/                   unit tests for the domain modules
@@ -79,12 +87,18 @@ erDiagram
     vouchers ||--o| einvoices : "IRN and transport"
     vouchers ||--o{ tds_entries : deducts
     challans ||--o{ tds_entries : pays
+    godowns ||--o{ stock_moves : holds
+    batches ||--o{ stock_moves : carries
+    vouchers ||--o{ order_lines : orders
+    order_lines ||--o{ stock_moves : fulfils
+    boms ||--|{ bom_lines : uses
+    price_lists ||--o{ prices : lists
 ```
 
 | Table | Purpose |
 |---|---|
-| `ledgers` | name, group (`grp`), signed `opening` balance, `billwise` flag, `credit_days`, optional foreign `currency` with `opening_fc`; GST and TDS details (`gstin`, `state`, `gst_type`, `pan`, `deductee`, `hsn`, `gst_rate`, `tax_section`) and `address`, `city`, `pin` |
-| `vouchers` | date, type, `series_id`, number within the series, rendered `ref`, narration and `pdc` (post-dated) flag |
+| `ledgers` | name, group (`grp`), signed `opening` balance, `billwise` flag, `credit_days`, optional foreign `currency` with `opening_fc`; GST and TDS details (`gstin`, `state`, `gst_type`, `pan`, `deductee`, `hsn`, `gst_rate`, `tax_section`), `address`, `city`, `pin` and `price_list_id` |
+| `vouchers` | date, type, `series_id`, number within the series, rendered `ref`, narration, `pdc` (post-dated) flag, `party_id` (orders and delivery notes) and `source_id` (the delivery note a sales invoice bills) |
 | `entries` | one line of a voucher: ledger and signed base `amount`; optional `currency`, `fc_amount` and `rate`; cheque `instrument` and reconciled `bank_date` |
 | `series` | voucher number series per type: prefix, suffix, digits and first number |
 | `bill_allocs` | part of an entry allocated to a bill: `new` creates the bill, `agst` settles it; signed `amount`, `due_date` for new bills |
@@ -99,8 +113,13 @@ erDiagram
 | `tds_entries` | each deduction: voucher, section, party or employee, base, taxable amount, rate, amount and the paying `challan_id` |
 | `challans` | TDS/TCS payments: section, month, BSR code, serial, tax, interest and the payment voucher |
 | `settings` | key-value store: `lock_date`, `base_currency` |
-| `stock_items` | name, unit, opening quantity and rate |
-| `stock_moves` | signed quantity and rate; `voucher_id` is set when it comes from a voucher |
+| `stock_items` | name, unit, opening quantity and rate (in the main godown), HSN, GST rate and unit, valuation method (`costing`: `avg`, `fifo` or `lifo`), `batches` flag, `reorder_level` and `reorder_qty` |
+| `stock_moves` | signed quantity, rate and `discount`; `godown_id`, `batch_id`, `voucher_id` and the `order_line_id` it fulfils |
+| `godowns` | storage locations; the first one is the main godown |
+| `batches` | batch name and expiry per item |
+| `boms` / `bom_lines` | bill of materials: the quantity it makes and the quantity of each component |
+| `order_lines` | item, quantity, rate, discount and due date of a sales or purchase order |
+| `price_lists` / `prices` | price lists, and an item's rate and discount on a list from a date |
 | `employees` | salary components, PF flag and TDS % |
 | `payroll_runs` | one row per month, with links to the posting and payment vouchers |
 
@@ -110,6 +129,8 @@ erDiagram
 
 **Migrations:** `db.init()` adds any missing columns listed in `db.COLUMNS`, gives every voucher type a `Default` series with prefix `#`, and fills `series_id` and `ref` on older vouchers. Ledgers in Sundry Debtors and Sundry Creditors get bill-by-bill tracking when the column is first added.
 
+**Voucher types:** `db.ACCOUNTING_TYPES` (Payment, Receipt, Contra, Journal, Sales, Purchase) carry balanced ledger lines. `db.STOCK_TYPES` (Stock Journal for transfers, Manufacturing, Delivery Note) only move stock. `db.ORDER_TYPES` (Sales Order, Purchase Order) only have order lines. All of them share numbering, the period lock, the Day book and deletion.
+
 **Groups:** `db.GROUPS` maps each of the 16 account groups to a nature: A (asset), L (liability), I (income) or E (expense). Reports are built from this mapping.
 
 ## Domain modules
@@ -118,26 +139,32 @@ erDiagram
 - `balances(upto, since)` returns `(id, name, group, amount)` for every ledger: closing balance as at `upto`, or only the movement from `since`.
 - `profit_loss(b, upto)` returns income, expense and profit. It adds opening stock as an expense and closing stock as income.
 - `trading(since, upto)` returns the trading and P&L account for a period: sales, purchases, direct and indirect items, opening and closing stock, cost of goods sold (opening + purchases - closing), gross profit and net profit.
-- `post_voucher(date, type, narration, lines, stock, voucher_id, series_id, pdc, gst_info, taxes)` is the only write path for transactions. Lines are `Line` objects or `(ledger_id, amount)` tuples. It:
+- `post_voucher(date, type, narration, lines, stock, voucher_id, series_id, pdc, gst_info, taxes, party, source, order_lines)` is the only write path for transactions. Lines are `Line` objects or `(ledger_id, amount)` tuples; stock is `inventory.Move` objects or `(item_id, qty, rate)` tuples. It:
   - converts foreign currency lines to base (`fc * rate`) and checks that debits equal credits;
   - checks the date, the voucher-type rules (Contra uses only cash and bank, Payment and Receipt need a cash or bank ledger) and the post-dated rules (Payment, Receipt or Contra, future date);
   - refuses dates on or before the lock date, for both the old and new date when editing;
   - checks cost centre splits (income and expense ledgers only, adding up to the line) and bills (bill-by-bill ledgers only, unique new refs, existing refs to settle, not more than the line);
-  - checks that no stock item would go below zero;
+  - checks the stock moves with `inventory.check_moves()`, the party of orders and delivery notes, that a delivery note is billed only once and without stock on the invoice, and that order lines already delivered keep their item and at least the delivered quantity;
   - with `gst_info`, checks the GST details with `gst.check()` and that the voucher's lines on the six GST ledgers equal the tax worked out from the HSN lines;
   - with `taxes` (`Deduction` objects), checks that the credits to TDS Payable and TCS Payable equal the deductions;
   - numbers the voucher in its series (highest number plus 1, at least the series' first number), or keeps the number when editing within the same series;
   - when editing, replaces the lines in place and keeps bank dates on lines whose ledger and amount are unchanged;
   - writes everything in one transaction, with rollback on error.
-- `delete_voucher()` applies the same lock and stock checks. Payroll and challan vouchers can be deleted but not edited. Vouchers with an IRN, or with deductions already paid by a challan, can be neither edited nor deleted.
-- `load_voucher()` returns a voucher's fields, `Line` objects, stock moves, GST details and deductions for editing.
+- `delete_voucher()` applies the same lock and stock checks. Payroll and challan vouchers can be deleted but not edited. Vouchers with an IRN, or with deductions already paid by a challan, can be neither edited nor deleted; nor can a billed delivery note. Orders with deliveries can be edited but not deleted.
+- `load_voucher()` returns a voucher's fields, `Line` objects, stock `Move`s, GST details, deductions, party, source and order lines for editing.
 - `create_ledger()`, `update_ledger()`, `ledger_details()`, `ensure_ledger()`; series helpers `series_for()`, `add_series()`, `delete_series()`; lock helpers `lock_date()`, `set_lock_date()`, `check_open()`.
 - Currencies: `save_currency()`, `fc_balance()` and `revalue()`, which posts the exchange difference on a foreign ledger to Exchange Gain/Loss.
 
 ### inventory.py
-- `position(item, upto, exclude_voucher)` returns `(quantity, weighted average rate)`.
-- `valuation(upto)` returns `(opening value, closing value)` across all items.
-- `summary()` adds sold quantity, sales value and cost of sales (sold quantity at average cost) per item.
+- `check_moves(stock, voucher_id, type, date)` fills in the main godown, looks up batches, and splits stock going out of a batch-tracked item without a batch across batches, earliest expiry first (skipping expired batches for sales and delivery notes). It checks the type rules (sales and delivery notes take stock out, purchases bring it in, a transfer nets to zero per item and batch, manufacturing makes one item from others), that no item, godown and batch would go below zero, and that order lines are not over-fulfilled.
+- `costing(upto)` values every item by its method, taking moves in date order: FIFO issues the oldest layers first, LIFO the newest, and weighted average uses the running average. Transfers are skipped, and a manufactured item takes the cost of the components used in the same voucher. `position()`, `valuation()` and `summary()` (cost of sales on sales and delivery notes) build on it.
+- `levels()` gives quantity per item, godown and batch; `batch_stock()` and `expiring()` list batches with stock and their expiry; `godown_stock()`; `reorder()` lists items at or below their reorder level with what is on order and a suggested quantity.
+- Price lists: `set_price()` from a date, and `price_for(party, item, date)` from the party's list.
+- `manual_move()` records a stock count adjustment without a voucher.
+
+### production.py and orders.py
+- `save_bom()`, `requirements()` and `manufacture()` post a Manufacturing voucher; `transfer()` posts a Stock Journal between two godowns.
+- `post_order()` saves orders; `post_delivery()` saves delivery notes. `order_lines()`, `orders()` and `deliveries()` report what is delivered, received, pending and billed.
 
 ### banking.py
 - `summary(bank, upto)` returns the balance as per books, the amount not yet in the bank and the balance as per bank.
@@ -200,7 +227,7 @@ The opening difference is the sum of all ledger balances, which is zero when ope
 python -m unittest discover -s tests -t .
 ```
 
-Tests set `KHATA_DB=:memory:` and cover voucher validation, editing, series and the period lock, post-dated vouchers, bank reconciliation, bills and ageing, cost centres and budgets, currencies, cost of goods sold, the balance sheet identity, salary posting, GSTIN checks, GST on vouchers, GSTR-1 and GSTR-3B, e-invoice and e-way bill JSON, GSTR-2B matching, TDS/TCS limits and challans. They do not need NiceGUI.
+Tests set `KHATA_DB=:memory:` and cover voucher validation, editing, series and the period lock, post-dated vouchers, bank reconciliation, bills and ageing, cost centres and budgets, currencies, cost of goods sold, the balance sheet identity, salary posting, GSTIN checks, GST on vouchers, GSTR-1 and GSTR-3B, e-invoice and e-way bill JSON, GSTR-2B matching, TDS/TCS limits and challans, godown transfers, batches and expiry, FIFO/LIFO/average valuation, manufacturing, orders and delivery notes, reorder suggestions and price lists. They do not need NiceGUI.
 
 ## Adding a screen
 
@@ -216,7 +243,11 @@ The sidebar picks it up automatically.
 - Voucher types are only partly enforced. Journal, Sales and Purchase have no ledger rules.
 - Only the employee's PF share is modelled, with no employer contribution.
 - Stock movements entered on the Stock page have no accounting entry, but they do change closing stock and so cost of goods sold.
-- Cost of goods sold uses the periodic method with a weighted average cost per item.
+- Cost of goods sold in the trading account is opening stock plus purchases less closing stock, with closing stock valued by each item's method. Changing an item's method revalues all of its history.
+- Stock is valued per item, not per godown or batch. Stock levels are checked as at the end of all entries, not on each date.
+- Batch-tracked items can't have opening stock in the item itself, and batch tracking can only be turned on before an item has stock.
+- Manufacturing has no extra costs such as labour, and stock journals and manufacturing vouchers are deleted and entered again rather than edited.
+- There are no receipt notes or rejection notes; purchase orders are received by purchase vouchers.
 - Bills and cost centre splits are in base currency. Foreign currency is tracked per ledger, not per bill.
 - Opening balances of bill-by-bill ledgers are treated as on account in ageing.
 - Currencies and cost centres cannot yet be edited or deleted from the UI.
