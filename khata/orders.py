@@ -1,6 +1,14 @@
 from .accounting import post_voucher
-from .db import ORDER_TYPES, q
+from .db import GROUPS, ORDER_TYPES, q
 from .inventory import fulfilled
+
+
+def parties(vtype):
+    """{name: id} of the ledgers an order or delivery note can be for: suppliers for purchase orders, customers
+    otherwise, or any asset or liability ledger when there are none yet."""
+    group = "Sundry Creditors" if vtype == "Purchase Order" else "Sundry Debtors"
+    rows = q("SELECT id,name,grp FROM ledgers ORDER BY name")
+    return {n: i for i, n, g in rows if g == group} or {n: i for i, n, g in rows if GROUPS[g] in ("A", "L")}
 
 
 def post_order(date, vtype, party, lines, narration="", voucher_id=None, series_id=None):

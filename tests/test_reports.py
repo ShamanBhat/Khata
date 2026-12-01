@@ -113,6 +113,15 @@ class DrillTests(ReportCase):
         self.assertEqual(len(rpt.all_reports(SINCE, UPTO)), 8)
         self.assertEqual(len(rpt.all_reports()), 8)
 
+    def test_foreign_currency_ledger_statement(self):
+        acc.save_currency("USD", "US dollar", 80)
+        client = acc.create_ledger("US Client", "Sundry Debtors", 100, "USD")
+        acc.post_voucher("2026-02-01", "Sales", "", [acc.Line(client, 0, "USD", 50, 82), (self.lm["Sales"], -4100)])
+        rep = rpt.ledger_vouchers(client)
+        self.assertEqual(rep.columns[-1], "USD")
+        self.assertEqual([r.cells[-1] for r in rep.rows], [100, 50, 150])
+        self.assertEqual(rep.rows[-1].cells[5], 12100)
+
 
 class DashboardTests(ReportCase):
     def test_monthly_figures(self):

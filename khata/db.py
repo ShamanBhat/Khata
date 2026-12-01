@@ -19,6 +19,7 @@ STOCK_TYPES = ("Stock Journal", "Manufacturing", "Delivery Note")  # move stock,
 ORDER_TYPES = ("Sales Order", "Purchase Order")  # neither
 VOUCHER_TYPES = [*ACCOUNTING_TYPES, *STOCK_TYPES, *ORDER_TYPES]
 PARTY_GROUPS = ("Sundry Debtors", "Sundry Creditors")
+CASH_BANK = ("Cash-in-Hand", "Bank Accounts")
 MAIN_GODOWN = "Main Location"
 
 SCHEMA = """
@@ -145,6 +146,11 @@ def run(sql, *args):
     cur = conn.execute(sql, args)
     conn.commit()
     return cur
+
+
+def backup():
+    """The whole database as the bytes of a SQLite file."""
+    return conn.serialize()
 
 
 def ensure_ledger(name, grp):

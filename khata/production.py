@@ -1,4 +1,5 @@
-from .accounting import iso, post_voucher
+from .accounting import post_voucher
+from .common import iso
 from .db import conn, q
 from .inventory import Move, allocate
 

@@ -4,11 +4,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from . import bills
-from .accounting import balances, ledger_map, profit_loss, trading
-from .db import GROUPS, q
+from .accounting import balances, ledger_map, ledgers, profit_loss, trading
+from .common import drcr, money, today
+from .db import CASH_BANK, GROUPS, q
 from .inventory import costing, valuation
 
-CASH = ("Cash-in-Hand", "Bank Accounts")
 CURRENT_ASSETS = ("Sundry Debtors", "Current Assets")
 CURRENT_LIABILITIES = ("Sundry Creditors", "Current Liabilities", "Duties & Taxes")
 FIXED = ("Fixed Assets",)
@@ -49,10 +49,10 @@ def fmt(value, kind="money"):
     if isinstance(value, str):
         return value
     if kind == "drcr":
-        return f"{abs(value):,.2f} {'Dr' if value >= 0 else 'Cr'}"
+        return drcr(value)
     if kind == "qty":
         return f"{value:g}"
-    return f"{value:,.2f}"
+    return money(value)
 
 
 # ---------------------------------------------------------------- periods
@@ -81,9 +81,9 @@ def _month_end(d):
     return d.replace(day=calendar.monthrange(d.year, d.month)[1])
 
 
-def periods(today=None):
+def periods(day=None):
     """{name: (from, to)} for common reporting periods; financial years run April to March."""
-    d = today or dt.date.today()
+    d = day or dt.date.today()
     month = d.replace(day=1)
     last_month = (month - dt.timedelta(days=1)).replace(day=1)
     quarter = d.replace(month=3 * ((d.month - 1) // 3) + 1, day=1)
@@ -272,15 +272,15 @@ def cash_flow(since=None, upto=None):
     financing = lines(LONG_TERM, "{}", "Increase/(decrease) in {}")
     rep.add("Net cash from financing activities", round(financing, 2), style="sub")
     net = round(operating + investing + financing, 2)
-    opening = round(sum(v for lid, v in opening_balances(since).items() if lid in _ledgers_in(CASH)), 2)
+    opening = round(sum(v for lid, v in opening_balances(since).items() if lid in _ledgers_in(CASH_BANK)), 2)
     rep.add("Net increase/(decrease) in cash and bank", net, style="sub")
-    rep.add("Cash and bank at the start", opening, drill=("group", CASH))
-    rep.add("Cash and bank at the end", round(opening + net, 2), style="total", drill=("group", CASH))
+    rep.add("Cash and bank at the start", opening, drill=("group", CASH_BANK))
+    rep.add("Cash and bank at the end", round(opening + net, 2), style="total", drill=("group", CASH_BANK))
     return rep
 
 
 def _ledgers_in(groups):
-    return {lid for (lid,) in q(f"SELECT id FROM ledgers WHERE grp IN ({','.join('?' * len(groups))})", *groups)}
+    return {lid for lid, _ in ledgers(*groups)}
 
 
 def fund_flow(since=None, upto=None):
@@ -316,7 +316,7 @@ def working_capital(since=None, upto=None):
     rep = Report("Schedule of changes in working capital", period_label(since, upto),
                  ["Particulars", "Opening", "Closing", "Increase", "Decrease"])
     net = 0.0
-    for title, groups, sign in (("Current assets", CASH + CURRENT_ASSETS, 1), ("Current liabilities", CURRENT_LIABILITIES, -1)):
+    for title, groups, sign in (("Current assets", CASH_BANK + CURRENT_ASSETS, 1), ("Current liabilities", CURRENT_LIABILITIES, -1)):
         rep.add(title, None, None, None, None, style="head")
         rows = [(grp, sign * sum(opening.get(l, 0) or 0 for l in _ledgers_in((grp,))),
                  sign * sum(moves.get(l, (0, 0))[0] - moves.get(l, (0, 0))[1] for l in _ledgers_in((grp,)))) for grp in groups]
@@ -342,14 +342,14 @@ def ratios(since=None, upto=None):
         return sum(x[3] for x in b if x[2] in groups)
 
     stock_start, stock = _stock(since, upto)
-    cash, debtors = group(*CASH), group("Sundry Debtors")
-    current_assets = group(*CASH, *CURRENT_ASSETS) + stock
+    cash, debtors = group(*CASH_BANK), group("Sundry Debtors")
+    current_assets = group(*CASH_BANK, *CURRENT_ASSETS) + stock
     current_liabilities = -group(*CURRENT_LIABILITIES)
     creditors, debt = -group("Sundry Creditors"), -group("Loans (Liability)")
     equity = -group("Capital Account") + profit_loss(b, upto)[2]
     sales, purchases = sum(v for _, v in t["sales"]), sum(v for _, v in t["purchases"])
-    first = since or q("SELECT MIN(date) FROM vouchers")[0][0] or dt.date.today().isoformat()
-    last = upto or dt.date.today().isoformat()
+    first = since or q("SELECT MIN(date) FROM vouchers")[0][0] or today()
+    last = upto or today()
     days = max((dt.date.fromisoformat(last) - dt.date.fromisoformat(first)).days + 1, 1)
 
     def ratio(a, b_, unit):
@@ -385,25 +385,38 @@ def ratios(since=None, upto=None):
 # ---------------------------------------------------------------- drill-down
 
 def ledger_vouchers(ledger_id, since=None, upto=None):
-    name = q("SELECT name FROM ledgers WHERE id=?", ledger_id)[0][0]
+    """A ledger's entries with a running balance; foreign currency ledgers get a column in their own currency."""
+    name, cur, opening_fc = q("SELECT name,currency,opening_fc FROM ledgers WHERE id=?", ledger_id)[0]
     balance = opening_balances(since).get(ledger_id, 0) or 0
-    rep = Report(name, period_label(since, upto), ["Date", "Voucher", "Particulars", "Debit", "Credit", "Balance"],
-                 ["text", "text", "text", "money", "money", "drcr"], grow=2, widths=[58, 84, None, 72, 72, 84])
-    rep.add("", "", "Opening balance", None, None, round(balance, 2), style="sub")
+    columns, kinds = ["Date", "Voucher", "Particulars", "Debit", "Credit", "Balance"], ["text", "text", "text", "money", "money", "drcr"]
+    fc = None
+    if cur:
+        fc = (opening_fc or 0) + q("SELECT COALESCE(SUM(fc_amount),0) FROM posted WHERE ledger_id=? AND currency=? AND date<?",
+                                   ledger_id, cur, since or "")[0][0]
+        columns, kinds = columns + [cur], kinds + ["drcr"]
+    rep = Report(name, period_label(since, upto), columns, kinds, grow=2,
+                 widths=[56, 76, None, 66, 66, 80, 76] if cur else [58, 84, None, 72, 72, 84])
+    rep.add("", "", "Opening balance", None, None, round(balance, 2), *([round(fc, 2)] if cur else []), style="sub")
     debit = credit = 0.0
-    for vid, date, voucher, amount, others in q(
+    for vid, date, voucher, amount, others, line_cur, fc_amount in q(
             """SELECT p.voucher_id,p.date,v.type||' '||v.ref,p.amount,
                       (SELECT GROUP_CONCAT(l.name, ', ') FROM entries o JOIN ledgers l ON l.id=o.ledger_id
-                       WHERE o.voucher_id=p.voucher_id AND o.ledger_id<>p.ledger_id)
+                       WHERE o.voucher_id=p.voucher_id AND o.ledger_id<>p.ledger_id),p.currency,p.fc_amount
                FROM posted p JOIN vouchers v ON v.id=p.voucher_id
                WHERE p.ledger_id=?1 AND (?2 IS NULL OR p.date>=?2) AND (?3 IS NULL OR p.date<=?3) ORDER BY p.date,p.id""",
             ledger_id, since, upto):
         balance += amount
         debit += max(amount, 0)
         credit += max(-amount, 0)
+        extra = []
+        if cur:
+            moved = fc_amount if line_cur == cur and fc_amount is not None else None
+            fc += moved or 0
+            extra = [moved]
         rep.add(date, voucher, others or "", amount if amount > 0 else None, -amount if amount < 0 else None, round(balance, 2),
-                drill=("voucher", vid))
-    rep.add("", "", "Closing balance", round(debit, 2), round(credit, 2), round(balance, 2), style="total")
+                *extra, drill=("voucher", vid))
+    rep.add("", "", "Closing balance", round(debit, 2), round(credit, 2), round(balance, 2), *([round(fc, 2)] if cur else []),
+            style="total")
     return rep
 
 
@@ -471,7 +484,7 @@ def all_reports(since=None, upto=None):
 
 def months(since, upto):
     first = since or q("SELECT MIN(date) FROM vouchers")[0][0]
-    last = upto or dt.date.today().isoformat()
+    last = upto or today()
     if not first or first > last:
         return []
     d, end, out = dt.date.fromisoformat(first).replace(day=1), dt.date.fromisoformat(last), []
@@ -491,10 +504,10 @@ def monthly(since=None, upto=None):
     for month, grp, amount in q("""SELECT substr(p.date,1,7),l.grp,SUM(p.amount) FROM posted p JOIN ledgers l ON l.id=p.ledger_id
                                    WHERE p.date>=?1 AND (?2 IS NULL OR p.date<=?2) GROUP BY 1,2""", start, upto):
         by[(month, grp)] = amount
-    cash = sum(x[3] for x in balances(day_before(start)) if x[2] in CASH)
+    cash = sum(x[3] for x in balances(day_before(start)) if x[2] in CASH_BANK)
     out = []
     for m in ms:
-        cash += sum(by[(m, g)] for g in CASH)
+        cash += sum(by[(m, g)] for g in CASH_BANK)
         out.append((m, round(-by[(m, "Sales Accounts")], 2), round(by[(m, "Purchase Accounts")], 2),
                     round(sum(by[(m, g)] for g in EXPENSES), 2), round(cash, 2)))
     return out
@@ -503,7 +516,7 @@ def monthly(since=None, upto=None):
 def key_figures(since=None, upto=None):
     t = trading(since, upto)
     return {"sales": round(sum(v for _, v in t["sales"]), 2), "gross": t["gross"], "net": t["net"],
-            "cash": round(sum(x[3] for x in balances(upto) if x[2] in CASH), 2)}
+            "cash": round(sum(x[3] for x in balances(upto) if x[2] in CASH_BANK), 2)}
 
 
 def expense_breakdown(since=None, upto=None, top=7):

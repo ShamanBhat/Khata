@@ -1,5 +1,5 @@
-from .accounting import check_open, iso, today
-from .db import q, run
+from .common import iso, today
+from .db import check_open, q, run
 
 # Other ledgers on the same voucher, as a short description of an entry.
 PARTICULARS = """(SELECT GROUP_CONCAT(l.name, ', ') FROM entries o JOIN ledgers l ON l.id=o.ledger_id

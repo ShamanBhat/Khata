@@ -1,40 +1,58 @@
+"""Building blocks every screen uses, so the screens look and behave alike."""
 import datetime as dt
+from contextlib import contextmanager
 
 from nicegui import ui
 
-from .. import accounting as acc
-from ..accounting import money
-from ..db import ACCOUNTING_TYPES, ORDER_TYPES, q
-from .router import navigate
+from .. import accounting as acc, gst
+from ..common import money
+from ..db import ACCOUNTING_TYPES, ORDER_TYPES
+from ..reports import periods
+from .router import REGISTRY, navigate, reload
 from .theme import chip
 
 # Screen that edits each kind of voucher; stock journals and manufacturing are deleted and entered again.
 EDITORS = {**{t: "Vouchers" for t in ACCOUNTING_TYPES}, **{t: "Orders" for t in (*ORDER_TYPES, "Delivery Note")}}
+STATE_OPTIONS = {code: f"{code} {name}" for code, name in gst.STATES.items()}
+TABS_PROPS = "no-caps active-color=primary indicator-color=primary align=left outside-arrows mobile-arrows"
 
 
-def header(title, subtitle=""):
-    with ui.row().classes("w-full items-end justify-between"):
-        with ui.column().classes("gap-0"):
-            ui.label(title).classes("text-4xl font-extrabold k-title")
-            if subtitle:
-                ui.label(subtitle).classes("k-muted")
-        ui.label(dt.date.today().strftime("%d %b %Y")).classes("k-chip k-pill")
+def setup():
+    """Outlined, dense form fields everywhere."""
+    for element in (ui.input, ui.number, ui.select, ui.textarea, ui.color_input):
+        element.default_props("outlined dense")
 
 
-def stat(title, value, icon, tone):
-    """tone: 'pos', 'neg' or 'acc'."""
-    with ui.card().classes("k-card k-stat gap-3 min-w-[220px] grow") as card:
-        with ui.element("div").classes(f"k-icon k-tone-{tone}"):
-            ui.icon(icon).classes("text-xl")
-        ui.label(title).classes("k-muted text-sm")
-        ui.label(money(value)).classes("text-2xl font-bold num")
-    return card
+# ---------------------------------------------------------------- actions
+
+def primary(text, icon=None, on_click=None):
+    return ui.button(text, icon=icon, on_click=on_click).props("unelevated no-caps rounded")
 
 
-def table(columns, rows):
-    cols = [{"name": c, "label": c, "field": c, "align": "left" if i == 0 else "right"} for i, c in enumerate(columns)]
-    rows = [{**r, "_k": i} for i, r in enumerate(rows)]
-    return ui.table(columns=cols, rows=rows, row_key="_k", pagination=0).props("flat").classes("k-table w-full")
+def secondary(text, icon=None, on_click=None):
+    return ui.button(text, icon=icon, on_click=on_click).props("flat no-caps")
+
+
+def icon_button(icon, on_click, tip=None, danger=False):
+    button = ui.button(icon=icon, on_click=on_click).props("flat round dense" + (" color=negative" if danger else ""))
+    if tip:
+        button.tooltip(tip)
+    return button
+
+
+def attempt(action, success=None, then=None):
+    """Run a change. A ValueError shows as a red message; otherwise show `success` (text, or a function of the
+    result) and call `then`. Returns whether it worked."""
+    try:
+        result = action()
+    except ValueError as e:
+        ui.notify(str(e), type="negative")
+        return False
+    if success:
+        ui.notify(success(result) if callable(success) else success, type="positive")
+    if then:
+        then()
+    return True
 
 
 def download(content, filename):
@@ -43,32 +61,178 @@ def download(content, filename):
     (ui.download.content if hasattr(ui.download, "content") else ui.download)(content, filename)
 
 
-def delete_voucher(vid):
-    try:
-        acc.delete_voucher(vid)
-    except ValueError as e:
-        return ui.notify(str(e), type="negative")
-    ui.notify("Voucher deleted")
-    navigate("Day book")
+# ---------------------------------------------------------------- layout
+
+def header(title, subtitle=None):
+    """The page title, with the screen's description unless `subtitle` is given. Returns a row for page actions."""
+    if subtitle is None:
+        subtitle = REGISTRY[title].blurb if title in REGISTRY else ""
+    with ui.row().classes("w-full items-end justify-between gap-4"):
+        with ui.column().classes("gap-1 min-w-0"):
+            ui.label(title).classes("text-4xl font-extrabold k-title")
+            if subtitle:
+                ui.label(subtitle).classes("k-muted")
+        actions = ui.row().classes("items-center gap-2")
+    return actions
 
 
-def voucher_list(limit=300, deletable=True):
-    rows = q("""SELECT v.id,v.date,v.type,v.ref,v.narration,v.pdc AND v.date>date('now','localtime'),
-                COALESCE((SELECT SUM(amount) FROM entries WHERE voucher_id=v.id AND amount>0),
-                         (SELECT SUM(qty*rate*(1-discount/100.0)) FROM order_lines WHERE voucher_id=v.id),
-                         (SELECT SUM(-qty*rate*(1-COALESCE(discount,0)/100.0)) FROM stock_moves WHERE voucher_id=v.id AND qty<0))
-                FROM vouchers v ORDER BY v.date DESC, v.id DESC LIMIT ?""", limit)
+@contextmanager
+def card(title=None, hint=None):
+    """A content card with an optional heading. Yields a row on the heading's right for actions."""
+    with ui.card().classes("k-card w-full gap-3"):
+        actions = None
+        if title or hint:
+            with ui.row().classes("w-full items-start justify-between gap-3"):
+                with ui.column().classes("gap-0 min-w-0"):
+                    if title:
+                        ui.label(title).classes("text-lg font-bold")
+                    if hint:
+                        ui.label(hint).classes("k-muted text-sm")
+                actions = ui.row().classes("items-center gap-2")
+        yield actions
+
+
+def subhead(title, hint=None):
+    with ui.column().classes("gap-0 pt-2"):
+        ui.label(title).classes("font-bold")
+        if hint:
+            ui.label(hint).classes("k-muted text-sm")
+
+
+def hint(text):
+    return ui.label(text).classes("k-muted text-sm")
+
+
+def tab_bar(names, value=None, on_change=None):
+    with ui.tabs(value=value if value in names else names[0], on_change=on_change).props(TABS_PROPS) as tabs:
+        for name in names:
+            ui.tab(name)
+    return tabs
+
+
+def tabbed(names, value=None):
+    """Tabs with panels; fill each with `with ui.tab_panel(name):` inside the returned panels."""
+    tabs = tab_bar(names, value)
+    return ui.tab_panels(tabs, value=tabs.value).classes("w-full")
+
+
+@contextmanager
+def dialog(title, subtitle=None, width="44rem"):
+    """A dialog card with a title and close button, opened when the block ends. `dlg.actions` is a row beside the title."""
+    with ui.dialog() as dlg, ui.card().classes(f"k-card k-dialog w-[{width}] max-w-full gap-4"):
+        with ui.row().classes("w-full items-start no-wrap gap-2"):
+            with ui.column().classes("gap-0 grow min-w-0"):
+                ui.label(title).classes("text-2xl font-extrabold")
+                if subtitle:
+                    ui.label(subtitle).classes("k-muted")
+            dlg.actions = ui.row().classes("items-center gap-1")
+            ui.button(icon="close", on_click=dlg.close).props("flat round dense")
+        yield dlg
+    dlg.open()
+
+
+def footer(dlg, on_save, label="Save", icon="check"):
+    with ui.row().classes("w-full justify-end gap-2 pt-1"):
+        secondary("Cancel", on_click=dlg.close)
+        primary(label, icon, on_save)
+
+
+def confirm(text, on_yes, label="Delete"):
+    with dialog("Are you sure?", width="28rem") as dlg:
+        ui.label(text)
+        with ui.row().classes("w-full justify-end gap-2"):
+            secondary("Cancel", on_click=dlg.close)
+            ui.button(label, icon="delete_outline", on_click=lambda: (dlg.close(), on_yes())) \
+                .props("unelevated no-caps rounded color=negative")
+
+
+# ---------------------------------------------------------------- content
+
+def stat(title, value, icon, tone, on_click=None, text=None):
+    """A key figure; tone is 'pos', 'neg', 'warn' or 'acc'."""
+    with ui.card().classes("k-card k-stat gap-3 min-w-[200px] grow basis-0") as box:
+        with ui.element("div").classes(f"k-icon k-tone-{tone}"):
+            ui.icon(icon).classes("text-xl")
+        ui.label(title).classes("k-muted text-sm")
+        ui.label(text if text is not None else money(value)).classes("text-2xl font-bold num")
+    if on_click:
+        box.classes("k-link").on("click", on_click)
+    return box
+
+
+def empty(text, icon="inbox", action=None):
+    """A placeholder for a list with nothing in it. `action` is (label, icon, on_click)."""
+    with ui.column().classes("k-empty w-full items-center gap-2"):
+        with ui.element("div").classes("k-icon k-tone-acc"):
+            ui.icon(icon).classes("text-2xl")
+        ui.label(text).classes("max-w-lg")
+        if action:
+            primary(*action)
+
+
+def colhead(*columns):
+    """Column titles above a list of rows: (text, classes) pairs matching the rows' cells."""
+    with ui.row().classes("k-colhead w-full no-wrap gap-4"):
+        for text, classes in columns:
+            ui.label(text).classes(classes)
+
+
+def avatar(name, tone="acc"):
+    ui.label((name or "?")[:1].upper()).classes(f"k-avatar k-tone-{tone}")
+
+
+def table(columns, rows):
+    cols = [{"name": c, "label": c, "field": c, "align": "left" if i == 0 else "right"} for i, c in enumerate(columns)]
+    rows = [{**r, "_k": i} for i, r in enumerate(rows)]
+    return ui.table(columns=cols, rows=rows, row_key="_k", pagination=0).props("flat").classes("k-table w-full")
+
+
+def period_picker(on_change, preset="This financial year"):
+    """A period preset with From and To dates. Returns a function giving (from, to), None when blank."""
+    presets = periods()
+    syncing = {"on": False}
+
+    def pick(e):
+        if e.value not in presets:
+            return
+        syncing["on"] = True
+        since.value, upto.value = (d or "" for d in presets[e.value])
+        syncing["on"] = False
+        on_change()
+
+    def typed():
+        if syncing["on"]:
+            return
+        if choice.value != "Custom":
+            choice.value = "Custom"
+        on_change()
+
+    first, last = presets.get(preset, (None, None))
+    choice = ui.select([*presets, "Custom"], value=preset if preset in presets else "Custom", label="Period", on_change=pick) \
+        .classes("w-48")
+    since = ui.input("From", value=first or "", on_change=typed).props("type=date").classes("w-40")
+    upto = ui.input("To", value=last or "", on_change=typed).props("type=date").classes("w-40")
+    return lambda: (since.value or None, upto.value or None)
+
+
+# ---------------------------------------------------------------- vouchers
+
+def delete_voucher(vid, then=reload):
+    confirm("This deletes the voucher and everything recorded with it.",
+            lambda: attempt(lambda: acc.delete_voucher(vid), "Voucher deleted", then))
+
+
+def voucher_rows(rows, on_open, empty_text="No vouchers yet.", show_amount=True):
+    """Clickable voucher rows from accounting.daybook(); `on_open(id)` shows one."""
     if not rows:
-        ui.label("Nothing here yet. Record your first voucher to see it listed.").classes("k-muted")
+        empty(empty_text, "receipt_long", ("New voucher", "add", lambda: navigate("Vouchers")))
     for vid, date, typ, ref, narr, pending, total in rows:
-        with ui.row().classes("k-row w-full items-center no-wrap gap-4"):
-            ui.label(date).classes("w-24 k-muted num")
+        with ui.row().classes("k-row k-link w-full items-center no-wrap gap-4").on("click", lambda v=vid: on_open(v)):
+            ui.label(dt.date.fromisoformat(date).strftime("%d %b %y")).classes("w-20 k-muted num")
             ui.label(f"{typ} {ref}").classes(chip(typ))
             if pending:
-                ui.label("Post-dated").classes("k-chip k-tone-acc")
-            ui.label(narr or "").classes("grow")
-            ui.label(money(total or 0)).classes("w-32 text-right font-semibold num")
-            if deletable:
-                if typ in EDITORS:
-                    ui.button(icon="edit", on_click=lambda v=vid, t=typ: navigate(EDITORS[t], vid=v)).props("flat round dense")
-                ui.button(icon="delete_outline", on_click=lambda v=vid: delete_voucher(v)).props("flat round dense color=negative")
+                ui.label("Post-dated").classes("k-chip k-tone-warn")
+            ui.label(narr or "").classes("grow min-w-0 ellipsis")
+            if show_amount:
+                ui.label(money(total or 0)).classes("w-32 text-right font-semibold num")
+            ui.icon("chevron_right").classes("k-go")
