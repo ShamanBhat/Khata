@@ -1,2 +1,3 @@
-from . import overview, vouchers, daybook, ledgers, outstanding, banking, stock, orders, payroll, costcentres  # noqa: F401
-from . import gstpage, tdspage, reports, settings  # noqa: F401
+from . import overview, vouchers, daybook, orders, banking  # noqa: F401
+from . import ledgers, outstanding, stock, costcentres, payroll  # noqa: F401
+from . import gst, tds, reports, settings  # noqa: F401

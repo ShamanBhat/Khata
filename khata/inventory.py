@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from itertools import groupby
 
 from . import gst
+from .common import iso, today
 from .db import STOCK_TYPES, check_open, conn, q, run
 
 METHODS = {"avg": "Weighted average", "fifo": "FIFO", "lifo": "LIFO"}
@@ -30,13 +31,6 @@ class Move:
     @property
     def net_rate(self):
         return self.rate * (1 - (self.discount or 0) / 100)
-
-
-def _iso(date, message):
-    try:
-        return dt.date.fromisoformat(date).isoformat()
-    except (TypeError, ValueError):
-        raise ValueError(message) from None
 
 
 def _name(item_id):
@@ -107,6 +101,11 @@ def update_item(item_id, hsn, gst_rate, uqc, costing="avg", batches=False, reord
 def item(item_id):
     keys = ("name", "unit", "hsn", "gst_rate", "uqc", "costing", "batches", "reorder_level", "reorder_qty")
     return dict(zip(keys, q(f"SELECT {','.join(keys)} FROM stock_items WHERE id=?", item_id)[0]))
+
+
+def items():
+    """[(id, name, unit, tracks batches)] for every stock item."""
+    return q("SELECT id,name,unit,batches FROM stock_items ORDER BY name")
 
 
 # ---------------------------------------------------------------- quantities and validation
@@ -180,7 +179,7 @@ def _resolve(moves, vid, vtype, date):
         if m.qty > 0:
             if not m.batch:
                 raise ValueError(f"Enter a batch for {name}")
-            expiry = _iso(m.expiry, "Enter a valid expiry date") if m.expiry else None
+            expiry = iso(m.expiry, "Enter a valid expiry date") if m.expiry else None
             if found and expiry and found[0][1] != expiry:
                 raise ValueError(f"Batch {m.batch} of {name} already has expiry {found[0][1] or 'none'}")
             out.append(replace(m, expiry=None if found else expiry, batch_id=found[0][0] if found else None))
@@ -289,7 +288,7 @@ def write_moves(moves, vid, date):
 
 def manual_move(item_id, qty, rate=0, godown=None, batch=None, expiry=None):
     """Record stock in or out today without a voucher, for example a count difference or write-off."""
-    date = dt.date.today().isoformat()
+    date = today()
     check_open(date)
     moves = _resolve([Move(item_id, qty, rate, godown, batch, expiry)], None, None, date)
     check_levels(moves, None)
@@ -406,11 +405,11 @@ def godown_stock():
 
 def batch_stock(asof=None):
     """[(item, batch, expiry, godown, quantity, days to expiry or None)] for batches with stock, earliest expiry first."""
-    today = dt.date.fromisoformat(asof) if asof else dt.date.today()
+    day = dt.date.fromisoformat(asof) if asof else dt.date.today()
     names = dict(godowns())
     batches = {b: (i, n, e) for b, i, n, e in q("SELECT b.id,s.name,b.name,b.expiry FROM batches b JOIN stock_items s ON s.id=b.item_id")}
     rows = [(*batches[b][:2], batches[b][2], names[g], qty,
-             (dt.date.fromisoformat(batches[b][2]) - today).days if batches[b][2] else None)
+             (dt.date.fromisoformat(batches[b][2]) - day).days if batches[b][2] else None)
             for (_, g, b), qty in levels().items() if b and qty > 1e-9]
     return sorted(rows, key=lambda r: (r[2] is None, r[2] or "", r[0], r[1]))
 
@@ -461,7 +460,7 @@ def set_price(list_id, item_id, rate, discount=0, valid_from=None):
         raise ValueError("Discounts are from 0 to 100%")
     if not q("SELECT 1 FROM stock_items WHERE id=?", item_id):
         raise ValueError("Choose a stock item")
-    valid_from = _iso(valid_from, "Enter a valid date") if valid_from else dt.date.today().isoformat()
+    valid_from = iso(valid_from) if valid_from else today()
     run("INSERT OR REPLACE INTO prices(list_id,item_id,valid_from,rate,discount) VALUES(?,?,?,?,?)",
         list_id, item_id, valid_from, rate, discount or 0)
 

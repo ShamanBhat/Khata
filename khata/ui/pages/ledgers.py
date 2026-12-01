@@ -1,16 +1,16 @@
 from nicegui import ui
 
-from ... import gst, tds
-from ...accounting import (DEDUCTEE_TYPES, balances, base_currency, create_ledger, currencies, drcr, fc_balance, ledger_details,
-                           money, revalue, today, update_ledger)
-from ...db import GROUPS, PARTY_GROUPS, q
-from ...inventory import price_lists
-from ..components import header, table
+from ... import accounting as acc, gst, inventory as inv, reports as rpt, tds
+from ...common import drcr, today
+from ...db import GROUPS, PARTY_GROUPS
+from ..components import STATE_OPTIONS, attempt, avatar, card, dialog, empty, footer, header, primary, secondary, subhead
+from ..reportview import drill_dialog, export_menu, render
 from ..router import navigate, page
 
-STATE_OPTIONS = {code: f"{code} {name}" for code, name in gst.STATES.items()}
 PARTY_KEYS = ("gstin", "gst_type", "state", "pan", "deductee", "address", "city", "pin", "price_list_id")
 ITEM_KEYS = ("hsn", "gst_rate", "tax_section")
+NATURES = {"All": None, "Assets": "A", "Liabilities": "L", "Income": "I", "Expenses": "E"}
+TONES = {"A": "pos", "L": "neg", "I": "acc", "E": "warn"}
 
 
 def details_form(values, grp):
@@ -18,30 +18,29 @@ def details_form(values, grp):
     sections = {code: f"{code} {name} ({kind})" for code, kind, name, *_ in tds.sections()}
     f = {}
     with ui.expansion("GST, TDS and address", icon="receipt_long").classes("w-full") as box:
-        party = ui.column().classes("gap-2")
+        party = ui.column().classes("gap-2 p-3")
         with party:
             with ui.row().classes("items-end gap-3"):
-                f["gstin"] = ui.input("GSTIN", value=values.get("gstin") or "").props("outlined dense").classes("w-48")
+                f["gstin"] = ui.input("GSTIN", value=values.get("gstin") or "").classes("w-48")
                 f["gst_type"] = ui.select(list(gst.REG_TYPES), value=values.get("gst_type"), label="GST registration") \
-                    .props("outlined dense clearable").classes("w-44")
+                    .props("clearable").classes("w-44")
                 f["state"] = ui.select(STATE_OPTIONS, value=values.get("state"), label="State", with_input=True) \
-                    .props("outlined dense clearable").classes("w-56")
-                f["pan"] = ui.input("PAN", value=values.get("pan") or "").props("outlined dense").classes("w-36")
-                f["deductee"] = ui.select(list(DEDUCTEE_TYPES), value=values.get("deductee"), label="Deductee type") \
-                    .props("outlined dense clearable").classes("w-44")
+                    .props("clearable").classes("w-56")
+                f["pan"] = ui.input("PAN", value=values.get("pan") or "").classes("w-36")
+                f["deductee"] = ui.select(list(acc.DEDUCTEE_TYPES), value=values.get("deductee"), label="Deductee type") \
+                    .props("clearable").classes("w-44")
             with ui.row().classes("items-end gap-3"):
-                f["address"] = ui.input("Address", value=values.get("address") or "").props("outlined dense").classes("w-96")
-                f["city"] = ui.input("City", value=values.get("city") or "").props("outlined dense").classes("w-40")
-                f["pin"] = ui.input("PIN", value=values.get("pin") or "").props("outlined dense").classes("w-28")
-                f["price_list_id"] = ui.select(dict(price_lists()), value=values.get("price_list_id"), label="Price list") \
-                    .props("outlined dense clearable").classes("w-44")
-        item = ui.row().classes("items-end gap-3")
+                f["address"] = ui.input("Address", value=values.get("address") or "").classes("w-96")
+                f["city"] = ui.input("City", value=values.get("city") or "").classes("w-40")
+                f["pin"] = ui.input("PIN", value=values.get("pin") or "").classes("w-28")
+                f["price_list_id"] = ui.select(dict(inv.price_lists()), value=values.get("price_list_id"), label="Price list") \
+                    .props("clearable").classes("w-44")
+        item = ui.row().classes("items-end gap-3 p-3")
         with item:
-            f["hsn"] = ui.input("HSN/SAC", value=values.get("hsn") or "").props("outlined dense").classes("w-32")
-            f["gst_rate"] = ui.select(list(gst.RATES), value=values.get("gst_rate"), label="GST rate %") \
-                .props("outlined dense clearable").classes("w-32")
+            f["hsn"] = ui.input("HSN/SAC", value=values.get("hsn") or "").classes("w-32")
+            f["gst_rate"] = ui.select(list(gst.RATES), value=values.get("gst_rate"), label="GST rate %").props("clearable").classes("w-32")
             f["tax_section"] = ui.select(sections, value=values.get("tax_section"), label="TDS/TCS section") \
-                .props("outlined dense clearable").classes("w-80")
+                .props("clearable").classes("w-80")
 
     def income_or_expense(g):
         return GROUPS.get(g) in ("I", "E")
@@ -62,109 +61,101 @@ def details_form(values, grp):
     return read
 
 
-def edit_dialog(lid):
-    d = ledger_details(lid)
-    with ui.dialog() as dlg, ui.card().classes("k-card w-[60rem] max-w-full gap-3"):
-        ui.label(f"Edit {d['name']}").classes("text-2xl font-extrabold")
-        ui.label(d["grp"]).classes("k-muted")
+def new_dialog():
+    base = acc.base_currency()
+    codes = [c for c, _, _ in acc.currencies()]
+    with dialog("New ledger", "An account such as a customer, supplier, bank, income or expense", "60rem") as dlg:
         with ui.row().classes("items-end gap-3"):
-            name = ui.input("Name", value=d["name"]).props("outlined dense").classes("w-64")
-            billwise = ui.switch("Bill-by-bill", value=bool(d["billwise"]))
-            days = ui.number("Credit days", value=d["credit_days"] or 0, min=0, format="%d").props("outlined dense").classes("w-32")
-        read = details_form(d, d["grp"])
-
-        def save():
-            try:
-                update_ledger(lid, name.value, billwise.value, days.value or 0, **read())
-            except ValueError as e:
-                return ui.notify(str(e), type="negative")
-            dlg.close()
-            ui.notify("Ledger updated", type="positive")
-            navigate("Ledgers")
-
-        with ui.row().classes("gap-2"):
-            ui.button("Save", icon="check", on_click=save).props("unelevated no-caps rounded")
-            ui.button("Cancel", on_click=dlg.close).props("flat no-caps")
-    dlg.open()
-
-
-def statement(lid):
-    name, opening, cur, opening_fc = q("SELECT name,opening,currency,opening_fc FROM ledgers WHERE id=?", lid)[0]
-    rows = q("""SELECT p.date,v.type||' '||v.ref,p.amount,p.currency,p.fc_amount FROM posted p
-                JOIN vouchers v ON v.id=p.voucher_id WHERE p.ledger_id=? ORDER BY p.date,p.id""", lid)
-    run_bal = opening
-    out = [{"Date": "", "Particulars": "Opening balance", "Debit": "", "Credit": "", "Balance": drcr(opening)}]
-    if cur:
-        out[0][cur] = money(opening_fc or 0)
-    for d, p, a, c, fc in rows:
-        run_bal += a
-        row = {"Date": d, "Particulars": p, "Debit": money(a) if a > 0 else "", "Credit": money(-a) if a < 0 else "", "Balance": drcr(run_bal)}
-        if cur:
-            row[cur] = money(fc) if c == cur and fc is not None else ""
-        out.append(row)
-    with ui.dialog() as dlg, ui.card().classes("k-card w-[56rem] max-w-full"):
-        ui.label(name).classes("text-2xl font-extrabold")
-        table(["Date", "Particulars", "Debit", "Credit", "Balance"] + ([cur] if cur else []), out)
-        if cur:
-            base = base_currency()
-            fc = fc_balance(lid)[1]
-            ui.label(f"Balance {drcr(fc)} {cur}, carried at {drcr(run_bal)} {base}").classes("font-bold")
-            with ui.row().classes("items-end gap-3"):
-                rate = ui.number(f"Rate ({base} per {cur})", value={c: r for c, _, r in currencies()}.get(cur), min=0) \
-                    .props("outlined dense").classes("w-48")
-                date = ui.input("Date", value=today()).props("type=date outlined dense").classes("w-44")
-
-                def go():
-                    try:
-                        revalue(lid, rate.value, date.value)
-                    except ValueError as e:
-                        return ui.notify(str(e), type="negative")
-                    dlg.close()
-                    ui.notify("Exchange difference posted to Exchange Gain/Loss", type="positive")
-                    navigate("Ledgers")
-
-                ui.button("Revalue", icon="currency_exchange", on_click=go).props("unelevated no-caps rounded")
-        with ui.row().classes("gap-2"):
-            ui.button("Edit details", icon="edit", on_click=lambda: (dlg.close(), edit_dialog(lid))).props("flat no-caps")
-            ui.button("Close", on_click=dlg.close).props("flat no-caps")
-    dlg.open()
-
-
-@page("Ledgers", "account_balance")
-def ledgers():
-    header("Ledgers", "Accounts grouped the way Tally does")
-    base = base_currency()
-    codes = [c for c, _, _ in currencies()]
-    with ui.card().classes("k-card w-full"):
-        with ui.row().classes("items-end gap-3"):
-            name = ui.input("Name").props("outlined dense").classes("w-56")
+            name = ui.input("Name").props("autofocus").classes("w-56")
             grp = ui.select(list(GROUPS), label="Group", value="Sundry Debtors",
-                            on_change=lambda e: billwise.set_value(e.value in PARTY_GROUPS)).props("outlined dense").classes("w-56")
-            cur = ui.select([base, *codes], value=base, label="Currency").props("outlined dense").classes("w-28") if codes else None
-            opening = ui.number("Opening balance", value=0, format="%.2f").props("outlined dense").classes("w-44")
-            side = ui.toggle(["Dr", "Cr"], value="Dr")
+                            on_change=lambda e: billwise.set_value(e.value in PARTY_GROUPS)).classes("w-56")
+            cur = ui.select([base, *codes], value=base, label="Currency").classes("w-28") if codes else None
+        with ui.row().classes("items-end gap-3"):
+            opening = ui.number("Opening balance", value=0, format="%.2f").classes("w-44")
+            side = ui.toggle(["Dr", "Cr"], value="Dr").props("no-caps unelevated toggle-color=primary")
             billwise = ui.switch("Bill-by-bill", value=True)
-            days = ui.number("Credit days", value=0, min=0, format="%d").props("outlined dense").classes("w-32")
+            days = ui.number("Credit days", value=0, min=0, format="%d").classes("w-32")
             days.bind_visibility_from(billwise, "value")
         read = details_form({}, grp)
 
-        def add():
-            try:
-                create_ledger(name.value, grp.value, (opening.value or 0) * (1 if side.value == "Dr" else -1),
-                              cur.value if cur else None, billwise.value, days.value or 0, **read())
-            except ValueError as e:
-                return ui.notify(str(e), type="negative")
-            navigate("Ledgers")
+        def save():
+            attempt(lambda: acc.create_ledger(name.value, grp.value, (opening.value or 0) * (1 if side.value == "Dr" else -1),
+                                              cur.value if cur else None, billwise.value, days.value or 0, **read()),
+                    f"Ledger {(name.value or '').strip()} created", lambda: (dlg.close(), navigate("Ledgers")))
 
-        ui.button("Create ledger", icon="add", on_click=add).props("unelevated no-caps rounded")
-    fx = dict(q("SELECT id,currency FROM ledgers WHERE currency IS NOT NULL"))
-    gstins = dict(q("SELECT id,gstin FROM ledgers WHERE gstin IS NOT NULL"))
-    with ui.card().classes("k-card w-full"):
-        for lid, nm, g, bal in balances():
-            with ui.row().classes("k-row w-full items-center no-wrap gap-4 cursor-pointer").on("click", lambda i=lid: statement(i)):
-                ui.label(nm[:1].upper()).classes("k-icon k-tone-acc font-bold")
-                ui.label(nm).classes("w-48 font-semibold")
-                ui.label(f"{g} · {gstins[lid]}" if lid in gstins else g).classes("grow k-muted")
-                if lid in fx:
-                    ui.label(f"{drcr(fc_balance(lid)[1])} {fx[lid]}").classes("w-44 text-right num k-muted")
-                ui.label(drcr(bal)).classes("w-40 text-right num font-semibold")
+        footer(dlg, save, "Create ledger", "add")
+
+
+def edit_dialog(lid):
+    d = acc.ledger_details(lid)
+    with dialog(f"Edit {d['name']}", d["grp"], "60rem") as dlg:
+        with ui.row().classes("items-end gap-3"):
+            name = ui.input("Name", value=d["name"]).classes("w-64")
+            billwise = ui.switch("Bill-by-bill", value=bool(d["billwise"]))
+            days = ui.number("Credit days", value=d["credit_days"] or 0, min=0, format="%d").classes("w-32")
+        read = details_form(d, d["grp"])
+        footer(dlg, lambda: attempt(lambda: acc.update_ledger(lid, name.value, billwise.value, days.value or 0, **read()),
+                                    "Ledger updated", lambda: (dlg.close(), navigate("Ledgers"))))
+
+
+def statement(lid):
+    rep = rpt.ledger_vouchers(lid)
+    fc = acc.fc_balance(lid)
+    with dialog(rep.title, f"{acc.ledger_details(lid)['grp']} · every entry with a running balance", "64rem") as dlg:
+        with dlg.actions:
+            secondary("Edit details", "edit", lambda: (dlg.close(), edit_dialog(lid)))
+            export_menu(lambda: [rep], rep.title)
+        render(rep, lambda t: drill_dialog(t), titled=False)
+        if fc:
+            cur, amount = fc
+            base = acc.base_currency()
+            subhead("Revalue", f"Balance {drcr(amount)} {cur}, carried at {drcr(rep.rows[-1].cells[5])} {base}. "
+                               "Revaluing posts the difference to Exchange Gain/Loss.")
+            with ui.row().classes("items-end gap-3"):
+                rate = ui.number(f"Rate ({base} per {cur})", value={c: r for c, _, r in acc.currencies()}.get(cur), min=0).classes("w-48")
+                date = ui.input("Date", value=today()).props("type=date").classes("w-44")
+                primary("Revalue", "currency_exchange", lambda: attempt(
+                    lambda: acc.revalue(lid, rate.value, date.value), "Exchange difference posted",
+                    lambda: (dlg.close(), navigate("Ledgers"))))
+
+
+@page("Ledgers", "account_balance", "Books", "Accounts in Tally's groups. Click one for its statement.")
+def ledgers(new=False):
+    with header("Ledgers"):
+        primary("New ledger", "add", new_dialog)
+    rows = acc.ledger_overview()
+    with card():
+        with ui.row().classes("items-end gap-3 w-full"):
+            search = ui.input("Search", placeholder="Name or GSTIN", on_change=lambda: body.refresh()) \
+                .props("clearable debounce=250").classes("grow min-w-[14rem]")
+            nature = ui.toggle(list(NATURES), value="All", on_change=lambda: body.refresh()).props("no-caps unelevated toggle-color=primary")
+
+        @ui.refreshable
+        def body():
+            text = (search.value or "").strip().lower()
+            shown = [r for r in rows if (NATURES[nature.value] in (None, GROUPS[r[2]]))
+                     and (not text or text in r[1].lower() or text in (r[6] or "").lower())]
+            if not shown:
+                return empty("No ledgers match.", "search")
+            for grp in GROUPS:
+                members = [r for r in shown if r[2] == grp]
+                if not members:
+                    continue
+                with ui.row().classes("w-full items-center justify-between pt-3 px-3"):
+                    ui.label(grp).classes("k-label")
+                    ui.label(drcr(sum(r[3] for r in members))).classes("k-muted text-sm num")
+                for lid, name, _, balance, cur, fc, gstin in members:
+                    with ui.row().classes("k-row k-link w-full items-center no-wrap gap-4").on("click", lambda i=lid: statement(i)):
+                        avatar(name, TONES[GROUPS[grp]])
+                        with ui.column().classes("gap-0 grow min-w-0"):
+                            ui.label(name).classes("font-semibold ellipsis")
+                            if gstin:
+                                ui.label(gstin).classes("k-muted text-xs num")
+                        if cur:
+                            ui.label(f"{drcr(fc)} {cur}").classes("k-chip k-pill k-still num")
+                        ui.label(drcr(balance)).classes("w-40 text-right num font-semibold")
+                        ui.icon("chevron_right").classes("k-go")
+
+        body()
+    if new:
+        new_dialog()

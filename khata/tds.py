@@ -4,7 +4,8 @@ import io
 import math
 import re
 
-from .accounting import TAX_PAYABLE, Deduction, delete_voucher, ensure_ledger, iso, post_voucher
+from .accounting import TAX_PAYABLE, Deduction, delete_voucher, ensure_ledger, post_voucher
+from .common import iso
 from .db import q, run
 
 INTEREST = {"TDS": 1.5, "TCS": 1.0}  # percent per month or part of a month, from deduction to payment, when paid late

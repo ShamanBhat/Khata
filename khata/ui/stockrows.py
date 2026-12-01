@@ -1,8 +1,9 @@
+"""Editable stock item rows, shared by vouchers, orders and delivery notes."""
 from nicegui import ui
 
 from .. import inventory as inv
-from ..db import q
 from ..inventory import Move
+from .components import icon_button, secondary
 
 
 def new_row(**values):
@@ -12,8 +13,7 @@ def new_row(**values):
 
 def lookups():
     """({item name: (id, tracks batches)}, {godown name: id}) with the main godown first."""
-    return ({n: (i, b) for i, n, b in q("SELECT id,name,batches FROM stock_items ORDER BY name")},
-            {n: g for g, n in inv.godowns()})
+    return {n: (i, b) for i, n, _, b in inv.items()}, {n: g for g, n in inv.godowns()}
 
 
 def from_moves(moves):
@@ -60,28 +60,25 @@ def stock_rows(rows, inward, price=None, on_change=None, vid=None):
             info = items.get(row["item"])
             with ui.row().classes("items-center gap-3"):
                 ui.select(list(items), label="Item", with_input=True, value=row["item"],
-                          on_change=lambda e, r=row: item_changed(r, e.value)).props("outlined dense").classes("w-56")
+                          on_change=lambda e, r=row: item_changed(r, e.value)).classes("w-56")
                 if len(godowns) > 1:
                     ui.select(list(godowns), label="Godown", value=row["godown"],
-                              on_change=lambda e, r=row: (r.update(godown=e.value, batch=""), render.refresh())) \
-                        .props("outlined dense").classes("w-40")
+                              on_change=lambda e, r=row: (r.update(godown=e.value, batch=""), render.refresh())).classes("w-40")
                 if info and info[1]:
                     if inward():
-                        ui.input("Batch").bind_value(row, "batch").props("outlined dense").classes("w-32")
-                        ui.input("Expiry").bind_value(row, "expiry").props("type=date outlined dense").classes("w-40")
+                        ui.input("Batch").bind_value(row, "batch").classes("w-32")
+                        ui.input("Expiry").bind_value(row, "expiry").props("type=date").classes("w-40")
                     else:
                         opts = {"": "Earliest expiry first"}
                         for name, expiry, qty in inv.batch_options(info[0], godowns[row["godown"]], vid):
                             opts[name] = f"{name} · {'expires ' + expiry if expiry else 'no expiry'} · {qty:g} left"
                         opts.setdefault(row["batch"], row["batch"])
-                        ui.select(opts, label="Batch").bind_value(row, "batch").props("outlined dense").classes("w-64")
-                ui.number("Quantity", min=0, value=row["qty"], on_change=changed).bind_value(row, "qty") \
-                    .props("outlined dense").classes("w-28")
-                ui.number("Rate", min=0, value=row["rate"], on_change=changed).bind_value(row, "rate").props("outlined dense").classes("w-28")
-                ui.number("Disc %", min=0, max=100, value=row["discount"], on_change=changed).bind_value(row, "discount") \
-                    .props("outlined dense").classes("w-24")
-                ui.button(icon="close", on_click=lambda r=row: (rows.remove(r), render.refresh(), changed())).props("flat round dense")
-        ui.button("Add item", icon="add", on_click=lambda: (rows.append(new_row()), render.refresh())).props("flat no-caps")
+                        ui.select(opts, label="Batch").bind_value(row, "batch").classes("w-64")
+                ui.number("Quantity", min=0, value=row["qty"], on_change=changed).bind_value(row, "qty").classes("w-28")
+                ui.number("Rate", min=0, value=row["rate"], on_change=changed).bind_value(row, "rate").classes("w-28")
+                ui.number("Disc %", min=0, max=100, value=row["discount"], on_change=changed).bind_value(row, "discount").classes("w-24")
+                icon_button("close", lambda r=row: (rows.remove(r), render.refresh(), changed()), "Remove item")
+        secondary("Add item", "add", lambda: (rows.append(new_row()), render.refresh()))
 
     render()
     return render

@@ -4,11 +4,11 @@ import sqlite3
 from dataclasses import dataclass, field, replace
 
 from . import gst, inventory
-from .db import (ACCOUNTING_TYPES, GROUPS, ORDER_TYPES, VOUCHER_TYPES, check_open, conn, ensure_ledger, lock_date, q, run,
-                 set_setting, setting)
+from .common import iso, money, today
+from .db import (ACCOUNTING_TYPES, CASH_BANK, GROUPS, ORDER_TYPES, VOUCHER_TYPES, check_open, conn, ensure_ledger, lock_date, q,
+                 run, set_setting, setting)
 from .inventory import Move, valuation
 
-CASH_BANK = ("Cash-in-Hand", "Bank Accounts")
 PDC_TYPES = ("Payment", "Receipt", "Contra")
 TAX_PAYABLE = {"TDS": "TDS Payable", "TCS": "TCS Payable"}
 DEDUCTEE_TYPES = ("Individual/HUF", "Company", "Firm/LLP", "Others")
@@ -40,27 +40,28 @@ class Deduction:
     employee: int | None = None
 
 
-def money(x):
-    return f"{x:,.2f}"
-
-
-def drcr(x):
-    return f"{abs(x):,.2f} {'Dr' if x >= 0 else 'Cr'}"
-
-
-def today():
-    return dt.date.today().isoformat()
-
-
-def iso(date, message="Enter a valid date"):
-    try:
-        return dt.date.fromisoformat(date).isoformat()
-    except (TypeError, ValueError):
-        raise ValueError(message) from None
-
+# ---------------------------------------------------------------- ledgers and balances
 
 def ledger_map():
     return {r[1]: r[0] for r in q("SELECT id,name FROM ledgers ORDER BY name")}
+
+
+def ledgers(*groups):
+    """[(id, name)] of the ledgers in `groups`, or of every ledger."""
+    return [(lid, name) for lid, name, grp in q("SELECT id,name,grp FROM ledgers ORDER BY name") if not groups or grp in groups]
+
+
+def ledger_lookup(ledger_id=None):
+    """{name: (id, group, bill-by-bill, currency, hsn, gst rate, TDS/TCS section)} of every ledger, or of one."""
+    return {r[0]: r[1:] for r in q("""SELECT name,id,grp,billwise,currency,hsn,gst_rate,tax_section FROM ledgers
+                                       WHERE ?1 IS NULL OR id=?1 ORDER BY name""", ledger_id)}
+
+
+def ledger_overview():
+    """[(id, name, group, balance, currency, balance in that currency, gstin)] for every ledger."""
+    extra = {lid: (cur, gstin) for lid, cur, gstin in q("SELECT id,currency,gstin FROM ledgers")}
+    return [(lid, name, grp, amt, extra[lid][0], fc_balance(lid)[1] if extra[lid][0] else None, extra[lid][1])
+            for lid, name, grp, amt in balances()]
 
 
 def balances(upto=None, since=None):
@@ -596,3 +597,25 @@ def load_voucher(vid):
     return {"date": date, "type": vtype, "series_id": sid, "narration": narration or "", "pdc": bool(pdc),
             "ref": ref, "lines": lines, "stock": stock, "gst": gst.load(vid), "taxes": taxes, "party": party,
             "source": source, "order_lines": order_lines}
+
+
+def voucher_info(vid):
+    """A voucher's date, type, ref, `label` (type and ref), party and narration."""
+    date, vtype, ref, party, narration = q("SELECT date,type,ref,party_id,narration FROM vouchers WHERE id=?", vid)[0]
+    return {"date": date, "type": vtype, "ref": ref, "label": f"{vtype} {ref}", "party": party, "narration": narration or ""}
+
+
+def daybook(since=None, upto=None, vtype=None, text=None, limit=300):
+    """[(id, date, type, ref, narration, post-dated and not yet due, amount)], newest first. `text` matches the
+    reference, narration or a ledger on the voucher. The amount is the debit total, order value or stock value out."""
+    like = f"%{text.strip()}%" if text and text.strip() else None
+    return q("""SELECT v.id,v.date,v.type,v.ref,v.narration,v.pdc AND v.date>date('now','localtime'),
+                COALESCE((SELECT SUM(amount) FROM entries WHERE voucher_id=v.id AND amount>0),
+                         (SELECT SUM(qty*rate*(1-discount/100.0)) FROM order_lines WHERE voucher_id=v.id),
+                         (SELECT SUM(-qty*rate*(1-COALESCE(discount,0)/100.0)) FROM stock_moves WHERE voucher_id=v.id AND qty<0))
+                FROM vouchers v
+                WHERE (?1 IS NULL OR v.date>=?1) AND (?2 IS NULL OR v.date<=?2) AND (?3 IS NULL OR v.type=?3)
+                  AND (?4 IS NULL OR v.ref LIKE ?4 OR v.narration LIKE ?4
+                       OR EXISTS(SELECT 1 FROM entries e JOIN ledgers l ON l.id=e.ledger_id WHERE e.voucher_id=v.id AND l.name LIKE ?4)
+                       OR EXISTS(SELECT 1 FROM ledgers l WHERE l.id=v.party_id AND l.name LIKE ?4))
+                ORDER BY v.date DESC, v.id DESC LIMIT ?5""", since, upto, vtype, like, limit)

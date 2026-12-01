@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
+from .common import iso
 from .db import ensure_ledger, q, run, set_setting, setting
 
 STATES = {
@@ -71,13 +72,6 @@ def is_service(hsn):
 def doc_no(ref):
     """A voucher reference as a GST document number: letters, digits, - and / only."""
     return re.sub(r"[^A-Za-z0-9/-]", "", ref or "")
-
-
-def _iso(date, message):
-    try:
-        return dt.date.fromisoformat(date).isoformat()
-    except (TypeError, ValueError):
-        raise ValueError(message) from None
 
 
 def _dmy(date, sep="/"):
@@ -197,7 +191,7 @@ def check(vtype, ref, lines, info, vid):
     elif gstin and not (info.supplier_ref or "").strip():
         raise ValueError("Enter the supplier's invoice number so input tax credit can be reconciled")
     if info.supplier_date:
-        _iso(info.supplier_date, "Enter a valid supplier invoice date")
+        iso(info.supplier_date, "Enter a valid supplier invoice date")
     rows, inter, expected = expected_lines(vtype, info)
     for (d, h), lid in tax_ledger_ids().items():
         actual = round(sum(l.amount for l in lines if l.ledger == lid), 2)
@@ -395,7 +389,7 @@ def save_transport(vid, mode, distance, vehicle_no, transporter_id, transporter_
     if transporter_id and not re.fullmatch(r"[0-9A-Z]{15}", transporter_id):
         raise ValueError("A transporter ID has 15 characters")
     if doc_date:
-        _iso(doc_date, "Enter a valid transport document date")
+        iso(doc_date, "Enter a valid transport document date")
     _save(vid, trans_mode=mode, distance=distance, vehicle_no=vehicle_no, transporter_id=transporter_id,
           transporter_name=(transporter_name or "").strip() or None, trans_doc_no=(doc_no_ or "").strip() or None,
           trans_doc_date=doc_date or None)
@@ -407,7 +401,7 @@ def record_irn(vid, irn, ack_no, ack_date):
         raise ValueError("An IRN has 64 letters and digits")
     if not re.fullmatch(r"\d{1,20}", (ack_no or "").strip()):
         raise ValueError("Enter the acknowledgement number")
-    _save(vid, irn=irn, ack_no=ack_no.strip(), ack_date=_iso(ack_date, "Enter the acknowledgement date"))
+    _save(vid, irn=irn, ack_no=ack_no.strip(), ack_date=iso(ack_date, "Enter the acknowledgement date"))
 
 
 def clear_irn(vid):
@@ -418,7 +412,7 @@ def clear_irn(vid):
 def record_ewb(vid, ewb_no, ewb_date):
     if not re.fullmatch(r"\d{12}", (ewb_no or "").strip()):
         raise ValueError("An e-way bill number has 12 digits")
-    _save(vid, ewb_no=ewb_no.strip(), ewb_date=_iso(ewb_date, "Enter the e-way bill date"))
+    _save(vid, ewb_no=ewb_no.strip(), ewb_date=iso(ewb_date, "Enter the e-way bill date"))
 
 
 def ewb_valid_until(ewb_date, distance):
@@ -531,7 +525,7 @@ def import_2b(content, filename, period=None):
     else:
         for r in csv.DictReader(io.StringIO(content.decode("utf-8-sig") if isinstance(content, bytes) else content)):
             r = {k.strip().lower(): (v or "").strip() for k, v in r.items()}
-            rows.append((r["gstin"].upper(), r.get("name", ""), r["invoice_no"], _iso(r["invoice_date"], "Use YYYY-MM-DD dates"),
+            rows.append((r["gstin"].upper(), r.get("name", ""), r["invoice_no"], iso(r["invoice_date"], "Use YYYY-MM-DD dates"),
                          float(r["taxable"] or 0), float(r.get("igst") or 0), float(r.get("cgst") or 0),
                          float(r.get("sgst") or 0), "Y"))
     if not period or not re.fullmatch(r"\d{4}-\d{2}", period):

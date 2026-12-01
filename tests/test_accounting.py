@@ -1,10 +1,11 @@
 import datetime as dt
 import os
+import sqlite3
 import unittest
 
 os.environ["KHATA_DB"] = ":memory:"
 
-from khata import accounting as acc, banking, bills, costing, db, inventory, salary  # noqa: E402
+from khata import accounting as acc, banking, bills, costcentres, db, inventory, payroll  # noqa: E402
 from khata.accounting import Line  # noqa: E402
 
 TOMORROW = (dt.date.today() + dt.timedelta(days=1)).isoformat()
@@ -53,6 +54,29 @@ class VoucherTests(KhataTestCase):
             acc.post_voucher("2026-01-01", "Payment", "", [(self.lm["Rent"], 50), (self.lm["Sales"], -50)])
 
 
+class QueryTests(KhataTestCase):
+    def test_daybook_filters_and_voucher_info(self):
+        acme = self.ledger("Acme", "Sundry Debtors")
+        sale, _ = acc.post_voucher("2026-01-02", "Sales", "Widgets", [(acme, 300), (self.lm["Sales"], -300)])
+        acc.post_voucher("2026-01-05", "Payment", "Office rent", [(self.lm["Rent"], 50), (self.lm["Cash"], -50)])
+        self.assertEqual([r[0] for r in acc.daybook()][-1], sale)
+        self.assertEqual([r[2] for r in acc.daybook(vtype="Payment")], ["Payment"])
+        self.assertEqual([r[0] for r in acc.daybook(text="acme")], [sale])
+        self.assertEqual([r[4] for r in acc.daybook(text="rent")], ["Office rent"])
+        self.assertEqual(acc.daybook(since="2026-01-03", upto="2026-01-31")[0][6], 50)
+        self.assertEqual(acc.voucher_info(sale)["label"], "Sales #1")
+        self.assertEqual(acc.ledgers("Sundry Debtors"), [(acme, "Acme")])
+        overview = {r[1]: r for r in acc.ledger_overview()}
+        self.assertEqual(overview["Acme"][3], 300)
+
+    def test_backup_is_a_sqlite_file(self):
+        data = db.backup()
+        self.assertTrue(data.startswith(b"SQLite format 3\x00"))
+        copy = sqlite3.connect(":memory:")
+        copy.deserialize(data)
+        self.assertEqual(copy.execute("SELECT COUNT(*) FROM ledgers").fetchone()[0], len(acc.ledger_map()))
+
+
 class ReportTests(KhataTestCase):
     def test_balance_sheet_balances_with_stock_and_uneven_openings(self):
         db.run("UPDATE ledgers SET opening=-1000 WHERE name='Capital'")
@@ -69,22 +93,32 @@ class ReportTests(KhataTestCase):
         self.assertEqual(assets, liabilities)
 
 
-class SalaryTests(KhataTestCase):
+class PayrollTests(KhataTestCase):
     def test_compute(self):
-        c = salary.compute((1, "A", 1000, 200, 100, 1, 10))
+        c = payroll.compute((1, "A", 1000, 200, 100, 1, 10))
         self.assertEqual(c, {"gross": 1300, "pf": 120, "tds": 130, "net": 1050})
 
     def test_post_and_pay(self):
-        db.run("INSERT INTO employees(name,basic,hra,allowance,pf,tds_pct) VALUES('A',1000,200,100,1,10)")
-        salary.post_run("2026-01")
+        payroll.add_employee("A", 1000, 200, 100, True, 10)
+        payroll.post_run("2026-01")
         with self.assertRaises(ValueError):
-            salary.post_run("2026-01")
-        run_id = db.q("SELECT id FROM payroll_runs")[0][0]
-        salary.pay_run(run_id, self.lm["Cash"])
+            payroll.post_run("2026-01")
+        run_id = payroll.runs()[0][0]
+        payroll.pay_run(run_id, self.lm["Cash"])
         with self.assertRaises(ValueError):
-            salary.pay_run(run_id, self.lm["Cash"])
+            payroll.pay_run(run_id, self.lm["Cash"])
         payable = [x for x in acc.balances() if x[1] == "Salary Payable"][0]
         self.assertEqual(payable[3], 0)
+
+    def test_employee_rules(self):
+        for bad in ({"name": ""}, {"name": "A", "pan": "BAD"}, {"name": "A", "basic": -1}, {"name": "A", "tds_pct": 101}):
+            with self.assertRaises(ValueError):
+                payroll.add_employee(**bad)
+        eid = payroll.add_employee("B", 1000, tds_pct=10, pan="abcpb1234q")
+        self.assertEqual(payroll.employees()[0][7], "ABCPB1234Q")
+        payroll.post_run("2026-01")
+        with self.assertRaises(ValueError):
+            payroll.delete_employee(eid)
 
 
 class EditTests(KhataTestCase):
@@ -109,8 +143,8 @@ class EditTests(KhataTestCase):
         self.assertEqual(db.q("SELECT bank_date FROM entries WHERE ledger_id=?", self.lm["Bank"])[0][0], "2026-01-03")
 
     def test_payroll_vouchers_cannot_be_edited(self):
-        db.run("INSERT INTO employees(name,basic,hra,allowance,pf,tds_pct) VALUES('A',1000,0,0,0,0)")
-        salary.post_run("2026-01")
+        payroll.add_employee("A", 1000, pf=False)
+        payroll.post_run("2026-01")
         vid = db.q("SELECT voucher_id FROM payroll_runs")[0][0]
         with self.assertRaises(ValueError):
             acc.post_voucher("2026-01-31", "Journal", "", [(self.lm["Rent"], 1), (self.lm["Cash"], -1)], voucher_id=vid)
@@ -236,21 +270,21 @@ class BillTests(KhataTestCase):
 
 class CostCentreTests(KhataTestCase):
     def test_allocation_summary_and_budget(self):
-        north, south = costing.add_centre("North"), costing.add_centre("South")
+        north, south = costcentres.add_centre("North"), costcentres.add_centre("South")
         acc.post_voucher("2026-01-05", "Payment", "", [Line(self.lm["Rent"], 100, costs=[(north, 60), (south, 40)]),
                                                      (self.lm["Cash"], -100)])
         acc.post_voucher("2026-01-06", "Receipt", "", [(self.lm["Cash"], 500),
                                                      Line(self.lm["Sales"], -500, costs=[(north, -500)])])
-        self.assertEqual(costing.summary(), [(north, "North", 500, 60, 440), (south, "South", 0, 40, -40)])
-        self.assertEqual(costing.breakdown(north), [("Rent", "Indirect Expenses", -60), ("Sales", "Sales Accounts", 500)])
-        bid = costing.add_budget("Q1", "2026-01-01", "2026-03-31")
-        costing.add_budget_line(bid, self.lm["Rent"], north, 50)
-        costing.add_budget_line(bid, self.lm["Sales"], None, 400)
-        rows = [r[1:] for r in costing.budget_report(bid)]
+        self.assertEqual(costcentres.summary(), [(north, "North", 500, 60, 440), (south, "South", 0, 40, -40)])
+        self.assertEqual(costcentres.breakdown(north), [("Rent", "Indirect Expenses", -60), ("Sales", "Sales Accounts", 500)])
+        bid = costcentres.add_budget("Q1", "2026-01-01", "2026-03-31")
+        costcentres.add_budget_line(bid, self.lm["Rent"], north, 50)
+        costcentres.add_budget_line(bid, self.lm["Sales"], None, 400)
+        rows = [r[1:] for r in costcentres.budget_report(bid)]
         self.assertEqual(rows, [("Rent", "North", 50, 60, 10, False), ("Sales", None, 400, 500, 100, True)])
 
     def test_allocation_rules(self):
-        cc = costing.add_centre("North")
+        cc = costcentres.add_centre("North")
         for line in (Line(self.lm["Rent"], 100, costs=[(cc, 90)]), Line(self.lm["Rent"], 100, costs=[(999, 100)])):
             with self.assertRaises(ValueError):
                 acc.post_voucher("2026-01-05", "Payment", "", [line, (self.lm["Cash"], -100)])

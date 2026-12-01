@@ -4,7 +4,7 @@ import unittest
 
 os.environ["KHATA_DB"] = ":memory:"
 
-from khata import accounting as acc, db, gst, salary, tds  # noqa: E402
+from khata import accounting as acc, db, gst, payroll, tds  # noqa: E402
 from khata.gst import GstInfo  # noqa: E402
 from tests.test_accounting import KhataTestCase  # noqa: E402
 
@@ -245,7 +245,7 @@ class TdsTests(KhataTestCase):
         self.assertEqual(tds.pending("TDS"), [("194C", "2026-01", 1, 400)])
 
     def test_payroll_records_section_192(self):
-        db.run("INSERT INTO employees(name,basic,hra,allowance,pf,tds_pct,pan) VALUES('A',50000,0,0,0,10,'ABCPA1234Q')")
-        salary.post_run("2026-01")
+        payroll.add_employee("A", 50000, pf=False, tds_pct=10, pan="ABCPA1234Q")
+        payroll.post_run("2026-01")
         self.assertEqual([r[2:8] for r in tds.register("TDS", "2026-01-01", "2026-01-31")],
                          [("A", "ABCPA1234Q", "192", 50000, 10, 5000)])

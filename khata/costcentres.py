@@ -1,12 +1,14 @@
 import sqlite3
 
-from .accounting import iso
+from .common import iso
 from .db import GROUPS, q, run
 
 # Cost centre allocations on posted entries within an optional date range.
 ALLOCS = """FROM cost_allocs a JOIN posted p ON p.id=a.entry_id JOIN ledgers l ON l.id=p.ledger_id
             WHERE (?1 IS NULL OR p.date>=?1) AND (?2 IS NULL OR p.date<=?2)"""
 
+
+# ---------------------------------------------------------------- cost centres
 
 def centres():
     return q("SELECT id,name FROM cost_centres ORDER BY name")
